@@ -207,7 +207,7 @@ const RECURSIVE = /\s(-(?=[a-z]*r)[a-z]+|--recursive)\b/;
 const UNSUPPORTED_TEXT = {
     pipeToShell: remembered(anyOf(
         gated(PIPE_SHELL, new RegExp(String.raw`\b(curl|wget)\b${CMD}${PIPE}${SHELL}|\bbase64\s+(-d|--decode)\b${CMD}${PIPE}${SHELL}`)),
-        /\b(iex|invoke-expression)\b|\[scriptblock\]\s*::\s*create\s*\(/,
+        /\b(iex|invoke-expression)\b|\[(system\.management\.automation\.)?scriptblock\]\s*::\s*create\s*\(/,
         gated(/\s-(e|enc|encodedcommand)\s/, new RegExp(String.raw`\bpowershell\b${CMD}\s-(e|enc|encodedcommand)\s`))
     )),
     reverseShell: remembered(anyOf(
@@ -326,9 +326,9 @@ function textRisk(filePath, content = "", facts = null, language = "javascript")
         return risk;
     }
 
-    // In a script "eval" is a command, not part of a word like "Evaluating".
+    // In a script "eval" is a command (eval, class_eval), not part of a word like "Evaluating".
     if (
-        (language === "unknown" ? /\beval\b/.test(lower) : lower.includes("eval")) ||
+        (language === "unknown" ? /(\b|_)eval\b/.test(lower) : lower.includes("eval")) ||
         lower.includes("process.exit") ||
         lower.includes("exec(") ||
         lower.includes("spawn(") ||

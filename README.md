@@ -46,8 +46,8 @@ script is not just `medium`: a download piped into a shell (`curl … | sh`,
 (`pipe_to_shell`, `reverse_shell`, `env_exfiltration`, `process_spawn`);
 `rm -rf`, `mkfs`, `dd if=`, `chmod +x`, `crontab`, `~/.ssh` / `authorized_keys`
 or a write to `/etc/` is `high` (`destructive_fs` for deletes); `curl`,
-`wget`, `ssh`, `DownloadString` … alone is `medium`; `eval` counts as a word,
-not inside `Evaluating` (0.5.18). These are text matches, so a comment or
+`wget`, `ssh`, `DownloadString` … alone is `medium`; `eval` counts as a word
+(`eval`, `class_eval`), not inside `Evaluating` (0.5.18). These are text matches, so a comment or
 a README that shows such a command counts too.
 
 ## Why send IR instead of the raw file
