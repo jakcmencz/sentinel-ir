@@ -2543,6 +2543,7 @@ function isProcessEnv(node) {
 // axios.post(url, process.env)) carries every variable, secrets included.
 // process.env.NAME, Object.entries(process.env), an alias
 // (const e = process.env) and spawn(..., { env: process.env }) are not counted.
+const ENV_NAMES_ONLY = /^(Object\.keys|Object\.getOwnPropertyNames|Reflect\.ownKeys)$/;
 const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end)$/;
 const ENV_SEARCH_NODES = 400;
 
@@ -2581,10 +2582,16 @@ function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBi
     while (stack.length && ++seen <= ENV_SEARCH_NODES) {
         const current = stack.pop();
         if (isNodeEnv(current, nativeBindings)) {
-            const parent = parentOf(current);
+            let outer = current;
+            while (parentOf(outer)?.type === "parenthesized_expression") outer = parentOf(outer);
+            const parent = parentOf(outer);
             const read = (parent?.type === "member_expression" || parent?.type === "subscript_expression") &&
-                sameNode(field(parent, "object"), current);
-            if (!read) {
+                sameNode(field(parent, "object"), outer);
+            // Object.keys(process.env) sends variable names only, not values.
+            const call = parent?.type === "arguments" ? parentOf(parent) : null;
+            const namesOnly = call?.type === "call_expression" && parent.namedChildCount === 1 &&
+                ENV_NAMES_ONLY.test(text(field(call, "function")).replace(/\s+/g, ""));
+            if (!read && !namesOnly) {
                 facts.operations.envDump = true;
                 signal("env_dump", `process.env -> ${name.slice(0, 60)}`, current);
                 return;
