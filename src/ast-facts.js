@@ -2554,8 +2554,9 @@ function isNodeEnv(node, nativeBindings) {
     const object = unwrapTypeOnly(field(node, "object"));
     if (!object) return false;
     const name = withoutComments(object).replace(/\s+/g, "");
-    if (nativeBindings.get(name) === "process") return true;
-    return PROCESS_OBJECTS.has(name) && !isNameShadowed(rootIdentifierOf(object), name.split(".")[0]);
+    const root = rootIdentifierOf(object);
+    if (nativeBindings.get(name) === "process") return !shadowedNative(root, name, nativeBindings.declarations.get(name));
+    return PROCESS_OBJECTS.has(name) && !isNameShadowed(root, name.split(".")[0]);
 }
 
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings }) {
