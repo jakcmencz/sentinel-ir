@@ -2555,7 +2555,8 @@ function isNodeEnv(node, nativeBindings) {
     if (!object) return false;
     const name = withoutComments(object).replace(/\s+/g, "");
     const root = rootIdentifierOf(object);
-    if (nativeBindings.get(name) === "process") return !shadowedNative(root, name, nativeBindings.declarations.get(name));
+    const bound = (nativeBindings.all?.get(name) || []).filter(b => b.value === "process");
+    if (bound.length) return bound.some(b => !shadowedNative(root, name, b.id));
     return PROCESS_OBJECTS.has(name) && !isNameShadowed(root, name.split(".")[0]);
 }
 
@@ -2762,9 +2763,14 @@ function nativeBindingsOf(root) {
     const names = new Map();
     const declarations = new Map();
     names.declarations = declarations;
+    // Every binding of a name, not only the last: two functions may both bind p = require("process").
+    const all = new Map();
+    names.all = all;
     const set = (id, value) => {
         names.set(text(id), value);
         declarations.set(text(id), id);
+        if (!all.has(text(id))) all.set(text(id), []);
+        all.get(text(id)).push({ id, value });
     };
     const member = (id, source, key) => {
         if (!id || !key) return;
