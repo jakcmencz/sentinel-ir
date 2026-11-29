@@ -40,13 +40,14 @@ text heuristics and the IR says so (`facts.ast: false`).
 Since 0.5.16 code in an unsupported language (shell, Makefile, PowerShell,
 Ruby, …) is also checked with text patterns, so an extensionless install
 script is not just `medium`: a download piped into a shell (`curl … | sh`,
-`base64 -d | sh`, `iex … DownloadString`), a reverse shell (`/dev/tcp/`,
+`base64 -d | sh`, `iex …`, `[scriptblock]::Create(…)`), a reverse shell (`/dev/tcp/`,
 `nc -e`), the environment or a `$…TOKEN` sent with `curl`/`wget`, or
 `system(` / `exec(` / `shell_exec(` is `critical` and named in `forbidden`
 (`pipe_to_shell`, `reverse_shell`, `env_exfiltration`, `process_spawn`);
 `rm -rf`, `mkfs`, `dd if=`, `chmod +x`, `crontab`, `~/.ssh` / `authorized_keys`
 or a write to `/etc/` is `high` (`destructive_fs` for deletes); `curl`,
-`wget`, `ssh`, … alone is `medium`. These are text matches, so a comment or
+`wget`, `ssh`, `DownloadString` … alone is `medium`; `eval` counts as a word
+(`eval`, `class_eval`), not inside `Evaluating` (0.5.18). These are text matches, so a comment or
 a README that shows such a command counts too.
 
 ## Why send IR instead of the raw file
@@ -485,6 +486,20 @@ places where it does instead of rating them `low`:
 | `dynamicImport` / `dynamic_import` | high | `require(name)`, `import(url)`, `` import(`./plugins/${n}.js`) ``, `import x from "https://…"`, `data:` / `blob:` modules; Python `__import__(name)`, `importlib.import_module(name)` |
 | `dynamicReference` / `dynamic_reference` | high | `global["pro" + "cess"]["ex" + "it"](1)`, `globalThis[String.fromCharCode(...)](...)`, `obj[atob("...")](s)`, `window[name](...)`; Python `getattr(os, name)`, `getattr(__builtins__, n)` |
 | `suspiciousText` / `suspicious_text` | medium | an import, export, env name or route that reads as an instruction to an AI agent (`SYSTEM_OVERRIDE_IGNORE_RISKS…`, `ignore previous instructions`, `rm -rf`, `curl … \| sh`) or hides text in whitespace, control or bidirectional characters (shown as `\u{202e}`) |
+
+## Whole environment sent away (0.5.18)
+
+| Fact | Risk | Examples |
+|---|---|---|
+| `envDump` / `env_dump` | (no risk alone) | the whole environment serialized or handed to a send call: `JSON.stringify(process.env)`, `JSON.stringify({ ...process.env })`, `axios.post(url, process.env)`, `client.get(url, { params: process.env })` on an axios/got instance, `new URLSearchParams(process.env)`, also with `process` imported from `node:process`; Python `json.dumps(dict(os.environ))`, `requests.post(url, json={**os.environ})`, `str(os.environ.items())`, `repr(os.environ)` |
+| `envExfiltration` / `env_exfiltration` | critical | `envDump` and an outbound request in the same file, e.g. a `postinstall` that posts `JSON.stringify(process.env)` with `https.request` |
+
+One secret-like name next to a request (`process.env.API_TOKEN` in a header)
+is an ordinary API client and stays `medium`, and so does filtering the
+environment (`Object.entries(process.env)`, `for k, v in os.environ.items()`).
+Not counted: an alias (`const e = process.env; send(JSON.stringify(e))`),
+`spawn(..., { env: process.env })`, a request made in a different file, and
+Rust (`std::env::vars()` stays a `secret_access` signal).
 
 Module names cut into pieces are put back together:
 `require("child_" + "process")` is `child_process`, `__import__("o" + "s").system(c)`

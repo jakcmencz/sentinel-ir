@@ -13,7 +13,7 @@
 
 const TreeParser = require("./tree-parser");
 const { named, codeText, isComment, withoutComments } = require("./ir-text");
-const { emptyFacts, dangerousOf } = require("./ast-facts");
+const { emptyFacts, dangerousOf, markEnvExfiltration } = require("./ast-facts");
 
 const SECRETISH = /(token|secret|signature|api[_-]?key|apikey|password|passwd|credential|auth|hmac|digest)/i;
 
@@ -736,6 +736,7 @@ function extractFrom(ast, options) {
         crypto: [...calls.crypto].sort(),
         dynamic: [...calls.dynamic].sort()
     };
+    markEnvExfiltration(ops, signals);
     facts.dangerous = dangerousOf(ops);
     facts.riskSignals = signals;
     return facts;

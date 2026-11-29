@@ -207,7 +207,7 @@ const RECURSIVE = /\s(-(?=[a-z]*r)[a-z]+|--recursive)\b/;
 const UNSUPPORTED_TEXT = {
     pipeToShell: remembered(anyOf(
         gated(PIPE_SHELL, new RegExp(String.raw`\b(curl|wget)\b${CMD}${PIPE}${SHELL}|\bbase64\s+(-d|--decode)\b${CMD}${PIPE}${SHELL}`)),
-        /\b(iex|invoke-expression)\b|\bdownloadstring\s*\(/,
+        /\b(iex|invoke-expression)\b|\[(system\.management\.automation\.)?scriptblock\]\s*::\s*create\s*\(/,
         gated(/\s-(e|enc|encodedcommand)\s/, new RegExp(String.raw`\bpowershell\b${CMD}\s-(e|enc|encodedcommand)\s`))
     )),
     reverseShell: remembered(anyOf(
@@ -254,7 +254,7 @@ function languageTextRisk(language, lower) {
 // Code the parser could not read to the end, or could not read at all
 // (unsupported language), is never low: what it hides is unknown.
 function inferRisk(filePath, content = "", facts = null, language = "javascript", supported = true) {
-    const fallback = textRisk(filePath, content, facts);
+    const fallback = textRisk(filePath, content, facts, language);
     if (facts?.ast) return fallback;
     const own = languageTextRisk(language, String(content || "").toLowerCase());
     const risk = RISK_ORDER.indexOf(own) > RISK_ORDER.indexOf(fallback) ? own : fallback;
@@ -314,7 +314,7 @@ function markSuspiciousText(facts, content) {
     };
 }
 
-function textRisk(filePath, content = "", facts = null) {
+function textRisk(filePath, content = "", facts = null, language = "javascript") {
     const lower = String(content || "").toLowerCase();
     const path = String(filePath || "").toLowerCase();
 
@@ -326,8 +326,9 @@ function textRisk(filePath, content = "", facts = null) {
         return risk;
     }
 
+    // In a script "eval" is a command (eval, class_eval), not part of a word like "Evaluating".
     if (
-        lower.includes("eval") ||
+        (language === "unknown" ? /(\b|_)eval\b/.test(lower) : lower.includes("eval")) ||
         lower.includes("process.exit") ||
         lower.includes("exec(") ||
         lower.includes("spawn(") ||

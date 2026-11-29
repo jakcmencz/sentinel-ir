@@ -1653,7 +1653,9 @@ function emptyFacts() {
             nativeCode: false,
             dynamicImport: false,
             dynamicReference: false,
-            suspiciousText: false
+            suspiciousText: false,
+            envDump: false,
+            envExfiltration: false
         },
         dangerous: [],
         riskSignals: []
@@ -1723,8 +1725,10 @@ function extractFromTree(ast) {
         switch (node.type) {
             case "call_expression":
                 visitCall(node, { facts, routes, imports, calls, signal, spawnBindings, fsBindings, netBindings, evalAliases, nativeBindings });
+                visitEnvSink(node, field(node, "function"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings });
                 break;
             case "new_expression": {
+                visitEnvSink(node, field(node, "constructor"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings });
                 const constructor = field(node, "constructor");
                 if (constructor?.type === "member_expression") {
                     // new ffi.Library("libc", {...})
@@ -1805,6 +1809,7 @@ function extractFromTree(ast) {
         crypto: [...calls.crypto].sort(),
         dynamic: [...calls.dynamic].sort()
     };
+    markEnvExfiltration(facts.operations, signals);
     facts.dangerous = dangerousOf(facts.operations);
     facts.riskSignals = signals;
 
@@ -2533,6 +2538,64 @@ function isProcessEnv(node) {
     return withoutComments(node).replace(/\s+/g, "") === "process.env";
 }
 
+// The whole process.env serialized or handed to a send call
+// (JSON.stringify(process.env), JSON.stringify({ ...process.env }),
+// axios.post(url, process.env)) carries every variable, secrets included.
+// process.env.NAME, Object.entries(process.env), an alias
+// (const e = process.env) and spawn(..., { env: process.env }) are not counted.
+const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end)$/;
+const ENV_SEARCH_NODES = 400;
+
+// process.env, globalThis.process.env, or .env of process imported from "process"/"node:process";
+// not the env field of a local object named process.
+function isNodeEnv(node, nativeBindings) {
+    if (node.type !== "member_expression" || node.endIndex - node.startIndex > 256) return false;
+    if (text(field(node, "property")) !== "env") return false;
+    const object = unwrapTypeOnly(field(node, "object"));
+    if (!object) return false;
+    const name = withoutComments(object).replace(/\s+/g, "");
+    const root = rootIdentifierOf(object);
+    const bound = (nativeBindings.all?.get(name) || []).filter(b => b.value === "process");
+    if (bound.length) {
+        // The process binding must be the one the reference sees: same nearest scope binding the name.
+        const scopeOf = (node) => {
+            for (let c = parentOf(node); c && c.type !== "program"; c = parentOf(c)) {
+                if ((FUNCTION_SCOPE_TYPES.has(c.type) && functionScopeHasBinding(c, name)) ||
+                    (LEXICAL_SCOPE_TYPES.has(c.type) && lexicalScopeHasBinding(c, name))) return c;
+            }
+            return null;
+        };
+        const seen = scopeOf(root);
+        if (bound.some(b => { const own = scopeOf(b.id); return own === null ? seen === null : seen !== null && sameNode(own, seen); })) return true;
+    }
+    return PROCESS_OBJECTS.has(name) && !isNameShadowed(root, name.split(".")[0]);
+}
+
+function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings }) {
+    if (facts.operations.envDump || !callee || !args || callee.endIndex - callee.startIndex > 256) return;
+    const name = text(callee).replace(/\s+/g, "");
+    const send = node.type === "call_expression" && netMethodOf(unwrapTypeOnly(callee), callTarget(node), netBindings);
+    if (!ENV_SINK.test(name) && !send) return;
+    const stack = [args];
+    let seen = 0;
+    while (stack.length && ++seen <= ENV_SEARCH_NODES) {
+        const current = stack.pop();
+        if (isNodeEnv(current, nativeBindings)) {
+            const parent = parentOf(current);
+            const read = (parent?.type === "member_expression" || parent?.type === "subscript_expression") &&
+                sameNode(field(parent, "object"), current);
+            if (!read) {
+                facts.operations.envDump = true;
+                signal("env_dump", `process.env -> ${name.slice(0, 60)}`, current);
+                return;
+            }
+            continue;
+        }
+        if (current.type === "function_expression" || current.type === "arrow_function") continue;
+        for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
+    }
+}
+
 function visitMember(node, { facts, env, signal }) {
     // process.env.NAME
     const object = field(node, "object");
@@ -2711,9 +2774,14 @@ function nativeBindingsOf(root) {
     const names = new Map();
     const declarations = new Map();
     names.declarations = declarations;
+    // Every binding of a name, not only the last: two functions may both bind p = require("process").
+    const all = new Map();
+    names.all = all;
     const set = (id, value) => {
         names.set(text(id), value);
         declarations.set(text(id), id);
+        if (!all.has(text(id))) all.set(text(id), []);
+        all.get(text(id)).push({ id, value });
     };
     const member = (id, source, key) => {
         if (!id || !key) return;
@@ -2846,6 +2914,17 @@ function visitNativeReference(node, { facts, calls, signal, nativeBindings }) {
 // Derived verdicts
 // ---------------------------------------------------------------------------
 
+// The whole environment and an outbound request in one file: the shape of a
+// postinstall that sends every token on the machine away. One secret-like
+// name next to a request is an ordinary API client and stays medium.
+function markEnvExfiltration(operations, signals) {
+    if (!operations.envDump || !operations.outboundHttp) return;
+    operations.envExfiltration = true;
+    const dump = signals.find(s => s.signal === "env_dump");
+    const send = signals.find(s => s.signal === "outbound_http");
+    signals.push({ signal: "env_exfiltration", evidence: `${dump.evidence.split(" -> ")[0]} + ${send.evidence}`, line: dump.line });
+}
+
 function dangerousOf(operations) {
     const dangerous = [];
     if (operations.dynamicEval) dangerous.push("eval");
@@ -2857,13 +2936,15 @@ function dangerousOf(operations) {
     if (operations.nativeCode) dangerous.push("native_code");
     if (operations.dynamicImport) dangerous.push("dynamic_import");
     if (operations.dynamicReference) dangerous.push("dynamic_reference");
+    if (operations.envExfiltration) dangerous.push("env_exfiltration");
     return dangerous;
 }
 
 /**
  * Risk from syntax, not from substrings:
- *   critical  dynamic code execution, process spawning, unsafe deserialization
- *             or native code (FFI, native addons, raw memory)
+ *   critical  dynamic code execution, process spawning, unsafe deserialization,
+ *             native code (FFI, native addons, raw memory), or the whole
+ *             environment and an outbound request in one file
  *   high      destructive filesystem operations, modules or names chosen at
  *             run time (require(name), import(url), global["pro" + "cess"])
  *   medium    other filesystem writes, network I/O, crypto / secret handling,
@@ -2874,7 +2955,7 @@ function riskOf(facts) {
     const operations = facts?.operations || {};
 
     if (operations.dynamicEval || operations.processSpawn || operations.childProcess ||
-        operations.unsafeDeserialization || operations.nativeCode) return "critical";
+        operations.unsafeDeserialization || operations.nativeCode || operations.envExfiltration) return "critical";
     if (operations.diskDelete || operations.dynamicImport || operations.dynamicReference) return "high";
     if (operations.diskWrite) return "medium";
     if (operations.outboundHttp || operations.inboundHttp) return "medium";
@@ -2882,4 +2963,4 @@ function riskOf(facts) {
     return "low";
 }
 
-module.exports = { extract, riskOf, dangerousOf, emptyFacts };
+module.exports = { extract, riskOf, dangerousOf, emptyFacts, markEnvExfiltration };
