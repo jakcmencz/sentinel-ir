@@ -2572,6 +2572,13 @@ function isNodeEnv(node, nativeBindings) {
     return PROCESS_OBJECTS.has(name) && !isNameShadowed(root, name.split(".")[0]);
 }
 
+// process.env[k] anywhere in the file (a separate mapper) may turn the names back into values.
+function readsEnvByVariableName(node) {
+    let root = node;
+    while (parentOf(root)) root = parentOf(root);
+    return /\benv\s*\)*\s*\[\s*(?![\s'"`\d])/.test(text(root));
+}
+
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings }) {
     if (facts.operations.envDump || !callee || !args || callee.endIndex - callee.startIndex > 256) return;
     const name = text(callee).replace(/\s+/g, "");
@@ -2594,6 +2601,7 @@ function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBi
             // Any second mention of env in the sent value (a mapper reading process.env[k],
             // process['env'], Array.from(..., k => ...)) may turn the names back into values.
             const namesOnly = fn && parent.namedChildCount === 1 && text(args).match(/\benv\b/g).length === 1 &&
+                !readsEnvByVariableName(node) &&
                 ENV_NAMES_ONLY.test(text(fn).replace(/\s+/g, "")) &&
                 !isNameShadowed(fn, text(fn).split(".")[0].trim());
             if (!read && !namesOnly) {
