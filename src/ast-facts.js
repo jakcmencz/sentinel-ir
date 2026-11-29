@@ -2566,7 +2566,7 @@ function isNodeEnv(node, nativeBindings) {
             return null;
         };
         const seen = scopeOf(root);
-        return bound.some(b => { const own = scopeOf(b.id); return own === null ? seen === null : seen !== null && sameNode(own, seen); });
+        if (bound.some(b => { const own = scopeOf(b.id); return own === null ? seen === null : seen !== null && sameNode(own, seen); })) return true;
     }
     return PROCESS_OBJECTS.has(name) && !isNameShadowed(root, name.split(".")[0]);
 }
