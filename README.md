@@ -490,13 +490,15 @@ places where it does instead of rating them `low`:
 
 | Fact | Risk | Examples |
 |---|---|---|
-| `envDump` / `env_dump` | (no risk alone) | the whole environment passed on: `JSON.stringify(process.env)`, `{ ...process.env }`, `{ body: process.env }`; Python `dict(os.environ)`, `json.dumps(os.environ)`, `os.environ.copy()` / `.items()` / `.values()`; Rust `std::env::vars()` / `vars_os()` |
+| `envDump` / `env_dump` | (no risk alone) | the whole environment serialized or handed to a send call: `JSON.stringify(process.env)`, `JSON.stringify({ ...process.env })`, `axios.post(url, process.env)`, `new URLSearchParams(process.env)`; Python `json.dumps(dict(os.environ))`, `requests.post(url, json={**os.environ})`, `str(os.environ.items())` |
 | `envExfiltration` / `env_exfiltration` | critical | `envDump` and an outbound request in the same file, e.g. a `postinstall` that posts `JSON.stringify(process.env)` with `https.request` |
 
 One secret-like name next to a request (`process.env.API_TOKEN` in a header)
-is an ordinary API client and stays `medium`. Not counted: an alias
-(`const e = process.env; send(e)`), destructuring, and a request made in a
-different file than the one that reads the environment.
+is an ordinary API client and stays `medium`, and so does filtering the
+environment (`Object.entries(process.env)`, `for k, v in os.environ.items()`).
+Not counted: an alias (`const e = process.env; send(JSON.stringify(e))`),
+`spawn(..., { env: process.env })`, a request made in a different file, and
+Rust (`std::env::vars()` stays a `secret_access` signal).
 
 Module names cut into pieces are put back together:
 `require("child_" + "process")` is `child_process`, `__import__("o" + "s").system(c)`

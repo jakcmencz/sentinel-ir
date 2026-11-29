@@ -14,7 +14,22 @@ const TreeParser = require("./tree-parser");
 const { named, codeText } = require("./ir-text");
 const { emptyFacts, dangerousOf, markEnvExfiltration } = require("./ast-facts");
 
-const ENV_WHOLE_CALLS = new Set(["os.environ.copy", "os.environ.items", "os.environ.values", "os.environ.__repr__", "os.environ.__str__"]);
+const ENV_WHOLE_METHODS = new Set(["copy", "items", "values"]);
+const ENV_SINKS = new Set(["json.dumps", "json.dump", "builtins.str", "builtins.repr", "pickle.dumps", "base64.b64encode", "urllib.parse.urlencode"]);
+
+function sameNode(a, b) {
+    return !!a && !!b && a.startIndex === b.startIndex && a.endIndex === b.endIndex && a.type === b.type;
+}
+
+function isNetworkCall(q) {
+    const dot = q.lastIndexOf(".");
+    const head = q.slice(0, dot);
+    const tail = q.slice(dot + 1);
+    return NETWORK_CALLS.has(q) ||
+        (HTTP_MODULES.has(head) && HTTP_METHODS.has(tail)) ||
+        (head.endsWith("()") && HTTP_CLIENTS.has(head.slice(0, -2)) && HTTP_METHODS.has(tail)) ||
+        (head.endsWith("()") && URL_OPENERS.has(head.slice(0, -2)) && URL_OPENER_METHODS.has(tail));
+}
 const SECRETISH = /(token|secret|signature|api[_-]?key|apikey|password|passwd|credential|auth|hmac|digest)/i;
 
 const BUILTINS = new Set(["eval", "exec", "compile", "open", "exit", "quit", "__import__", "getattr"]);
@@ -500,6 +515,24 @@ function extractFrom(ast) {
         if (SECRETISH.test(name)) signal("secret_access", `os.environ.${name}`, node);
     };
 
+    const passesWholeEnv = (args) => {
+        const stack = args ? [args] : [];
+        let seen = 0;
+        while (stack.length && ++seen <= 400) {
+            const current = stack.pop();
+            if ((current.type === "attribute" || current.type === "identifier") && resolve(current).has("os.environ")) {
+                const parent = current.parent;
+                if (parent?.type === "subscript" && sameNode(field(parent, "value"), current)) continue;
+                if (parent?.type === "attribute" && sameNode(field(parent, "object"), current) &&
+                    !ENV_WHOLE_METHODS.has(text(field(parent, "attribute")))) continue;
+                return true;
+            }
+            if (current.type === "lambda") continue;
+            for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
+        }
+        return false;
+    };
+
     const visitImport = (module, node) => {
         imports.add(module);
         const top = module.split(".")[0];
@@ -548,15 +581,13 @@ function extractFrom(ast) {
             calls.dynamic.add(`${codeText(field(fn, "object"))}.from_address`);
             signal("native_code", `${codeText(field(fn, "object"))}.from_address`, call);
         }
-        // os.environ passed on as a whole (dict(os.environ), json.dumps(os.environ),
-        // requests.post(json=os.environ)) or copied with .copy()/.items()/.values().
-        const passed = [...positional, ...keywords.values()]
-            .map(arg => (arg.type === "list_splat" || arg.type === "dictionary_splat") ? named(arg)[0] : arg);
-        const wholeEnv = passed.some(arg => (arg?.type === "attribute" || arg?.type === "identifier") && resolve(arg).has("os.environ")) ||
-            [...resolve(field(call, "function"))].some(q => ENV_WHOLE_CALLS.has(q));
-        if (wholeEnv) {
+        // The whole os.environ serialized or handed to a request
+        // (json.dumps(dict(os.environ)), requests.post(url, json={**os.environ})).
+        // os.environ["NAME"], .get(), iterating it and subprocess env= are not counted.
+        const sink = [...resolve(field(call, "function"))].find(q => ENV_SINKS.has(q) || isNetworkCall(q));
+        if (sink && !ops.envDump && passesWholeEnv(field(call, "arguments"))) {
             ops.envDump = true;
-            signal("env_dump", "os.environ", call);
+            signal("env_dump", `os.environ -> ${sink.replace(/^builtins\./, "")}`, call);
         }
         for (const q of resolve(field(call, "function"))) {
             const dot = q.lastIndexOf(".");
@@ -623,10 +654,7 @@ function extractFrom(ast) {
                     signal("disk_write", evidence, call);
                 }
                 if (mode === null || !/[wax]/.test(mode) || mode.includes("+")) ops.diskRead = true;
-            } else if (NETWORK_CALLS.has(q) ||
-                (HTTP_MODULES.has(head) && HTTP_METHODS.has(tail)) ||
-                (head.endsWith("()") && HTTP_CLIENTS.has(head.slice(0, -2)) && HTTP_METHODS.has(tail)) ||
-                (head.endsWith("()") && URL_OPENERS.has(head.slice(0, -2)) && URL_OPENER_METHODS.has(tail))) {
+            } else if (isNetworkCall(q)) {
                 ops.outboundHttp = true;
                 calls.network.add(q);
                 signal("outbound_http", q, call);
@@ -668,16 +696,6 @@ function extractFrom(ast) {
             case "call":
                 visitCall(node);
                 break;
-            case "dictionary_splat": {
-                // {**os.environ}; a ** argument of a call is handled with the call.
-                const value = named(node)[0];
-                if (node.parent?.type === "dictionary" && (value?.type === "attribute" || value?.type === "identifier") &&
-                    resolve(value).has("os.environ")) {
-                    ops.envDump = true;
-                    signal("env_dump", "os.environ", node);
-                }
-                break;
-            }
             case "subscript": {
                 const value = field(node, "value");
                 const index = field(node, "subscript");

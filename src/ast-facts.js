@@ -1725,8 +1725,10 @@ function extractFromTree(ast) {
         switch (node.type) {
             case "call_expression":
                 visitCall(node, { facts, routes, imports, calls, signal, spawnBindings, fsBindings, netBindings, evalAliases, nativeBindings });
+                visitEnvSink(node, field(node, "function"), field(node, "arguments"), { facts, signal });
                 break;
             case "new_expression": {
+                visitEnvSink(node, field(node, "constructor"), field(node, "arguments"), { facts, signal });
                 const constructor = field(node, "constructor");
                 if (constructor?.type === "member_expression") {
                     // new ffi.Library("libc", {...})
@@ -2536,20 +2538,39 @@ function isProcessEnv(node) {
     return withoutComments(node).replace(/\s+/g, "") === "process.env";
 }
 
-// process.env passed on as a whole (JSON.stringify(process.env), {...process.env},
-// { body: process.env }) carries every variable, secrets included. Reads of one
-// name, destructuring and an alias (const env = process.env) are not counted.
-function isWholeValue(node) {
-    const parent = parentOf(node);
-    return parent?.type === "arguments" || parent?.type === "spread_element" ||
-        (parent?.type === "pair" && sameNode(field(parent, "value"), node));
+// The whole process.env serialized or handed to a send call
+// (JSON.stringify(process.env), JSON.stringify({ ...process.env }),
+// axios.post(url, process.env)) carries every variable, secrets included.
+// process.env.NAME, Object.entries(process.env), an alias
+// (const e = process.env) and spawn(..., { env: process.env }) are not counted.
+const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end)$/;
+const ENV_SEARCH_NODES = 400;
+
+function visitEnvSink(node, callee, args, { facts, signal }) {
+    if (facts.operations.envDump || !callee || !args || callee.endIndex - callee.startIndex > 256) return;
+    const name = text(callee).replace(/\s+/g, "");
+    if (!ENV_SINK.test(name)) return;
+    const stack = [args];
+    let seen = 0;
+    while (stack.length && ++seen <= ENV_SEARCH_NODES) {
+        const current = stack.pop();
+        if (current.type === "member_expression" && isProcessEnv(current)) {
+            const parent = parentOf(current);
+            const read = (parent?.type === "member_expression" || parent?.type === "subscript_expression") &&
+                sameNode(field(parent, "object"), current);
+            if (!read && !isNameShadowed(rootIdentifierOf(current), "process")) {
+                facts.operations.envDump = true;
+                signal("env_dump", `process.env -> ${name.slice(0, 60)}`, current);
+                return;
+            }
+            continue;
+        }
+        if (current.type === "function_expression" || current.type === "arrow_function") continue;
+        for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
+    }
 }
 
 function visitMember(node, { facts, env, signal }) {
-    if (isProcessEnv(node) && isWholeValue(node)) {
-        facts.operations.envDump = true;
-        signal("env_dump", "process.env", node);
-    }
     // process.env.NAME
     const object = field(node, "object");
     const property = field(node, "property");
@@ -2870,7 +2891,7 @@ function markEnvExfiltration(operations, signals) {
     operations.envExfiltration = true;
     const dump = signals.find(s => s.signal === "env_dump");
     const send = signals.find(s => s.signal === "outbound_http");
-    signals.push({ signal: "env_exfiltration", evidence: `${dump.evidence} + ${send.evidence}`, line: dump.line });
+    signals.push({ signal: "env_exfiltration", evidence: `${dump.evidence.split(" -> ")[0]} + ${send.evidence}`, line: dump.line });
 }
 
 function dangerousOf(operations) {

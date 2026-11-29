@@ -519,11 +519,7 @@ function extractFrom(ast, options) {
             const name = args ? stringLiteral(args) : null;
             if (name) addEnv(name, `${q}("${name}")`, call);
         }
-        if (ENV_ALL_CALLS.has(q)) {
-            signal("secret_access", `${q}()`, call);
-            ops.envDump = true;
-            signal("env_dump", `${q}()`, call);
-        }
+        if (ENV_ALL_CALLS.has(q)) signal("secret_access", `${q}()`, call);
         if (DOTENV_FILE_CALLS.has(q)) {
             ops.diskRead = true;
             calls.filesystem.add(q);
