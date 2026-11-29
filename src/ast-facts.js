@@ -2556,7 +2556,18 @@ function isNodeEnv(node, nativeBindings) {
     const name = withoutComments(object).replace(/\s+/g, "");
     const root = rootIdentifierOf(object);
     const bound = (nativeBindings.all?.get(name) || []).filter(b => b.value === "process");
-    if (bound.length) return bound.some(b => !shadowedNative(root, name, b.id));
+    if (bound.length) {
+        // The process binding must be the one the reference sees: same nearest scope binding the name.
+        const scopeOf = (node) => {
+            for (let c = parentOf(node); c && c.type !== "program"; c = parentOf(c)) {
+                if ((FUNCTION_SCOPE_TYPES.has(c.type) && functionScopeHasBinding(c, name)) ||
+                    (LEXICAL_SCOPE_TYPES.has(c.type) && lexicalScopeHasBinding(c, name))) return c;
+            }
+            return null;
+        };
+        const seen = scopeOf(root);
+        return bound.some(b => { const own = scopeOf(b.id); return own === null ? seen === null : seen !== null && sameNode(own, seen); });
+    }
     return PROCESS_OBJECTS.has(name) && !isNameShadowed(root, name.split(".")[0]);
 }
 

