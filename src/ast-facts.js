@@ -2572,6 +2572,26 @@ function isNodeEnv(node, nativeBindings) {
     return PROCESS_OBJECTS.has(name) && !isNameShadowed(root, name.split(".")[0]);
 }
 
+// Object.keys(process.env).map(k => process.env[k]): the chain on the names reads values again.
+function readsEnvAgain(call, env, nativeBindings) {
+    let top = call;
+    for (let parent = parentOf(top); parent; parent = parentOf(top)) {
+        const chained = parent.type === "parenthesized_expression" ||
+            ((parent.type === "member_expression" || parent.type === "subscript_expression") && sameNode(field(parent, "object"), top)) ||
+            (parent.type === "call_expression" && sameNode(field(parent, "function"), top));
+        if (!chained) break;
+        top = parent;
+    }
+    const stack = [top];
+    let seen = 0;
+    while (stack.length && ++seen <= ENV_SEARCH_NODES) {
+        const current = stack.pop();
+        if (!sameNode(current, env) && isNodeEnv(current, nativeBindings)) return true;
+        for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
+    }
+    return stack.length > 0;
+}
+
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings }) {
     if (facts.operations.envDump || !callee || !args || callee.endIndex - callee.startIndex > 256) return;
     const name = text(callee).replace(/\s+/g, "");
@@ -2591,10 +2611,7 @@ function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBi
             // the names are mapped back to values or Object/Reflect is a local helper.
             const call = parent?.type === "arguments" ? parentOf(parent) : null;
             const fn = call?.type === "call_expression" ? field(call, "function") : null;
-            let result = call;
-            while (result && parentOf(result)?.type === "parenthesized_expression") result = parentOf(result);
-            const chained = result && ["member_expression", "subscript_expression"].includes(parentOf(result)?.type);
-            const namesOnly = fn && parent.namedChildCount === 1 && !chained &&
+            const namesOnly = fn && parent.namedChildCount === 1 && !readsEnvAgain(call, current, nativeBindings) &&
                 ENV_NAMES_ONLY.test(text(fn).replace(/\s+/g, "")) &&
                 !isNameShadowed(fn, text(fn).split(".")[0].trim());
             if (!read && !namesOnly) {
