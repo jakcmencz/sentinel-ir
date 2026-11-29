@@ -2587,10 +2587,16 @@ function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBi
             const parent = parentOf(outer);
             const read = (parent?.type === "member_expression" || parent?.type === "subscript_expression") &&
                 sameNode(field(parent, "object"), outer);
-            // Object.keys(process.env) sends variable names only, not values.
+            // Object.keys(process.env) sends variable names only, not values, unless
+            // the names are mapped back to values or Object/Reflect is a local helper.
             const call = parent?.type === "arguments" ? parentOf(parent) : null;
-            const namesOnly = call?.type === "call_expression" && parent.namedChildCount === 1 &&
-                ENV_NAMES_ONLY.test(text(field(call, "function")).replace(/\s+/g, ""));
+            const fn = call?.type === "call_expression" ? field(call, "function") : null;
+            let result = call;
+            while (result && parentOf(result)?.type === "parenthesized_expression") result = parentOf(result);
+            const chained = result && ["member_expression", "subscript_expression"].includes(parentOf(result)?.type);
+            const namesOnly = fn && parent.namedChildCount === 1 && !chained &&
+                ENV_NAMES_ONLY.test(text(fn).replace(/\s+/g, "")) &&
+                !isNameShadowed(fn, text(fn).split(".")[0].trim());
             if (!read && !namesOnly) {
                 facts.operations.envDump = true;
                 signal("env_dump", `process.env -> ${name.slice(0, 60)}`, current);
