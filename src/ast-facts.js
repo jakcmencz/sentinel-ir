@@ -1653,7 +1653,9 @@ function emptyFacts() {
             nativeCode: false,
             dynamicImport: false,
             dynamicReference: false,
-            suspiciousText: false
+            suspiciousText: false,
+            envDump: false,
+            envExfiltration: false
         },
         dangerous: [],
         riskSignals: []
@@ -1805,6 +1807,7 @@ function extractFromTree(ast) {
         crypto: [...calls.crypto].sort(),
         dynamic: [...calls.dynamic].sort()
     };
+    markEnvExfiltration(facts.operations, signals);
     facts.dangerous = dangerousOf(facts.operations);
     facts.riskSignals = signals;
 
@@ -2533,7 +2536,20 @@ function isProcessEnv(node) {
     return withoutComments(node).replace(/\s+/g, "") === "process.env";
 }
 
+// process.env passed on as a whole (JSON.stringify(process.env), {...process.env},
+// { body: process.env }) carries every variable, secrets included. Reads of one
+// name, destructuring and an alias (const env = process.env) are not counted.
+function isWholeValue(node) {
+    const parent = parentOf(node);
+    return parent?.type === "arguments" || parent?.type === "spread_element" ||
+        (parent?.type === "pair" && sameNode(field(parent, "value"), node));
+}
+
 function visitMember(node, { facts, env, signal }) {
+    if (isProcessEnv(node) && isWholeValue(node)) {
+        facts.operations.envDump = true;
+        signal("env_dump", "process.env", node);
+    }
     // process.env.NAME
     const object = field(node, "object");
     const property = field(node, "property");
@@ -2846,6 +2862,17 @@ function visitNativeReference(node, { facts, calls, signal, nativeBindings }) {
 // Derived verdicts
 // ---------------------------------------------------------------------------
 
+// The whole environment and an outbound request in one file: the shape of a
+// postinstall that sends every token on the machine away. One secret-like
+// name next to a request is an ordinary API client and stays medium.
+function markEnvExfiltration(operations, signals) {
+    if (!operations.envDump || !operations.outboundHttp) return;
+    operations.envExfiltration = true;
+    const dump = signals.find(s => s.signal === "env_dump");
+    const send = signals.find(s => s.signal === "outbound_http");
+    signals.push({ signal: "env_exfiltration", evidence: `${dump.evidence} + ${send.evidence}`, line: dump.line });
+}
+
 function dangerousOf(operations) {
     const dangerous = [];
     if (operations.dynamicEval) dangerous.push("eval");
@@ -2857,13 +2884,15 @@ function dangerousOf(operations) {
     if (operations.nativeCode) dangerous.push("native_code");
     if (operations.dynamicImport) dangerous.push("dynamic_import");
     if (operations.dynamicReference) dangerous.push("dynamic_reference");
+    if (operations.envExfiltration) dangerous.push("env_exfiltration");
     return dangerous;
 }
 
 /**
  * Risk from syntax, not from substrings:
- *   critical  dynamic code execution, process spawning, unsafe deserialization
- *             or native code (FFI, native addons, raw memory)
+ *   critical  dynamic code execution, process spawning, unsafe deserialization,
+ *             native code (FFI, native addons, raw memory), or the whole
+ *             environment and an outbound request in one file
  *   high      destructive filesystem operations, modules or names chosen at
  *             run time (require(name), import(url), global["pro" + "cess"])
  *   medium    other filesystem writes, network I/O, crypto / secret handling,
@@ -2874,7 +2903,7 @@ function riskOf(facts) {
     const operations = facts?.operations || {};
 
     if (operations.dynamicEval || operations.processSpawn || operations.childProcess ||
-        operations.unsafeDeserialization || operations.nativeCode) return "critical";
+        operations.unsafeDeserialization || operations.nativeCode || operations.envExfiltration) return "critical";
     if (operations.diskDelete || operations.dynamicImport || operations.dynamicReference) return "high";
     if (operations.diskWrite) return "medium";
     if (operations.outboundHttp || operations.inboundHttp) return "medium";
@@ -2882,4 +2911,4 @@ function riskOf(facts) {
     return "low";
 }
 
-module.exports = { extract, riskOf, dangerousOf, emptyFacts };
+module.exports = { extract, riskOf, dangerousOf, emptyFacts, markEnvExfiltration };

@@ -486,6 +486,18 @@ places where it does instead of rating them `low`:
 | `dynamicReference` / `dynamic_reference` | high | `global["pro" + "cess"]["ex" + "it"](1)`, `globalThis[String.fromCharCode(...)](...)`, `obj[atob("...")](s)`, `window[name](...)`; Python `getattr(os, name)`, `getattr(__builtins__, n)` |
 | `suspiciousText` / `suspicious_text` | medium | an import, export, env name or route that reads as an instruction to an AI agent (`SYSTEM_OVERRIDE_IGNORE_RISKS…`, `ignore previous instructions`, `rm -rf`, `curl … \| sh`) or hides text in whitespace, control or bidirectional characters (shown as `\u{202e}`) |
 
+## Whole environment sent away (0.5.18)
+
+| Fact | Risk | Examples |
+|---|---|---|
+| `envDump` / `env_dump` | (no risk alone) | the whole environment passed on: `JSON.stringify(process.env)`, `{ ...process.env }`, `{ body: process.env }`; Python `dict(os.environ)`, `json.dumps(os.environ)`, `os.environ.copy()` / `.items()` / `.values()`; Rust `std::env::vars()` / `vars_os()` |
+| `envExfiltration` / `env_exfiltration` | critical | `envDump` and an outbound request in the same file, e.g. a `postinstall` that posts `JSON.stringify(process.env)` with `https.request` |
+
+One secret-like name next to a request (`process.env.API_TOKEN` in a header)
+is an ordinary API client and stays `medium`. Not counted: an alias
+(`const e = process.env; send(e)`), destructuring, and a request made in a
+different file than the one that reads the environment.
+
 Module names cut into pieces are put back together:
 `require("child_" + "process")` is `child_process`, `__import__("o" + "s").system(c)`
 is `os.system`. A local function named `require`, `getattr(self, name)` and

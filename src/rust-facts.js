@@ -13,7 +13,7 @@
 
 const TreeParser = require("./tree-parser");
 const { named, codeText, isComment, withoutComments } = require("./ir-text");
-const { emptyFacts, dangerousOf } = require("./ast-facts");
+const { emptyFacts, dangerousOf, markEnvExfiltration } = require("./ast-facts");
 
 const SECRETISH = /(token|secret|signature|api[_-]?key|apikey|password|passwd|credential|auth|hmac|digest)/i;
 
@@ -519,7 +519,11 @@ function extractFrom(ast, options) {
             const name = args ? stringLiteral(args) : null;
             if (name) addEnv(name, `${q}("${name}")`, call);
         }
-        if (ENV_ALL_CALLS.has(q)) signal("secret_access", `${q}()`, call);
+        if (ENV_ALL_CALLS.has(q)) {
+            signal("secret_access", `${q}()`, call);
+            ops.envDump = true;
+            signal("env_dump", `${q}()`, call);
+        }
         if (DOTENV_FILE_CALLS.has(q)) {
             ops.diskRead = true;
             calls.filesystem.add(q);
@@ -736,6 +740,7 @@ function extractFrom(ast, options) {
         crypto: [...calls.crypto].sort(),
         dynamic: [...calls.dynamic].sort()
     };
+    markEnvExfiltration(ops, signals);
     facts.dangerous = dangerousOf(ops);
     facts.riskSignals = signals;
     return facts;

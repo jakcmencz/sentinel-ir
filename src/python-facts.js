@@ -12,8 +12,9 @@
 
 const TreeParser = require("./tree-parser");
 const { named, codeText } = require("./ir-text");
-const { emptyFacts, dangerousOf } = require("./ast-facts");
+const { emptyFacts, dangerousOf, markEnvExfiltration } = require("./ast-facts");
 
+const ENV_WHOLE_CALLS = new Set(["os.environ.copy", "os.environ.items", "os.environ.values", "os.environ.__repr__", "os.environ.__str__"]);
 const SECRETISH = /(token|secret|signature|api[_-]?key|apikey|password|passwd|credential|auth|hmac|digest)/i;
 
 const BUILTINS = new Set(["eval", "exec", "compile", "open", "exit", "quit", "__import__", "getattr"]);
@@ -547,6 +548,16 @@ function extractFrom(ast) {
             calls.dynamic.add(`${codeText(field(fn, "object"))}.from_address`);
             signal("native_code", `${codeText(field(fn, "object"))}.from_address`, call);
         }
+        // os.environ passed on as a whole (dict(os.environ), json.dumps(os.environ),
+        // requests.post(json=os.environ)) or copied with .copy()/.items()/.values().
+        const passed = [...positional, ...keywords.values()]
+            .map(arg => (arg.type === "list_splat" || arg.type === "dictionary_splat") ? named(arg)[0] : arg);
+        const wholeEnv = passed.some(arg => (arg?.type === "attribute" || arg?.type === "identifier") && resolve(arg).has("os.environ")) ||
+            [...resolve(field(call, "function"))].some(q => ENV_WHOLE_CALLS.has(q));
+        if (wholeEnv) {
+            ops.envDump = true;
+            signal("env_dump", "os.environ", call);
+        }
         for (const q of resolve(field(call, "function"))) {
             const dot = q.lastIndexOf(".");
             const head = q.slice(0, dot);
@@ -657,6 +668,16 @@ function extractFrom(ast) {
             case "call":
                 visitCall(node);
                 break;
+            case "dictionary_splat": {
+                // {**os.environ}; a ** argument of a call is handled with the call.
+                const value = named(node)[0];
+                if (node.parent?.type === "dictionary" && (value?.type === "attribute" || value?.type === "identifier") &&
+                    resolve(value).has("os.environ")) {
+                    ops.envDump = true;
+                    signal("env_dump", "os.environ", node);
+                }
+                break;
+            }
             case "subscript": {
                 const value = field(node, "value");
                 const index = field(node, "subscript");
@@ -699,6 +720,7 @@ function extractFrom(ast) {
         crypto: [...calls.crypto].sort(),
         dynamic: [...calls.dynamic].sort()
     };
+    markEnvExfiltration(ops, signals);
     facts.dangerous = dangerousOf(ops);
     facts.riskSignals = signals;
     return facts;

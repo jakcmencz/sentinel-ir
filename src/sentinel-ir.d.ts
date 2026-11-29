@@ -51,6 +51,10 @@ export interface Operations {
     dynamicReference?: boolean;
     /** Since 0.5.12: a name that reads like an instruction to an agent. */
     suspiciousText?: boolean;
+    /** Since 0.5.18: the whole environment passed on (JSON.stringify(process.env), dict(os.environ), std::env::vars()). */
+    envDump?: boolean;
+    /** Since 0.5.18: envDump and outboundHttp in one file; critical. */
+    envExfiltration?: boolean;
 }
 
 export interface Facts {
