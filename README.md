@@ -495,7 +495,9 @@ places where it does instead of rating them `low`:
 | `envExfiltration` / `env_exfiltration` | critical | `envDump` and an outbound request in the same file, e.g. a `postinstall` that posts `JSON.stringify(process.env)` with `https.request` |
 
 One secret-like name next to a request (`process.env.API_TOKEN` in a header)
-is an ordinary API client and stays `medium`, and so does filtering the
+is an ordinary API client and stays `medium`, also in parentheses
+(`(process.env).API_TOKEN`); so do variable names only (`Object.keys(process.env)`,
+0.5.19) and filtering the
 environment (`Object.entries(process.env)`, `for k, v in os.environ.items()`).
 Not counted: an alias (`const e = process.env; send(JSON.stringify(e))`),
 `spawn(..., { env: process.env })`, a request made in a different file, and
