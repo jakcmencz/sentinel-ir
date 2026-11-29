@@ -32,7 +32,7 @@ function isNetworkCall(q) {
 }
 const SECRETISH = /(token|secret|signature|api[_-]?key|apikey|password|passwd|credential|auth|hmac|digest)/i;
 
-const BUILTINS = new Set(["eval", "exec", "compile", "open", "exit", "quit", "__import__", "getattr"]);
+const BUILTINS = new Set(["eval", "exec", "compile", "open", "exit", "quit", "__import__", "getattr", "str", "repr"]);
 
 // Standard-library modules that are taken as themselves when the file uses
 // them without importing them (a snippet cut out of a larger file).

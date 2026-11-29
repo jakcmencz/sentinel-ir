@@ -1725,10 +1725,10 @@ function extractFromTree(ast) {
         switch (node.type) {
             case "call_expression":
                 visitCall(node, { facts, routes, imports, calls, signal, spawnBindings, fsBindings, netBindings, evalAliases, nativeBindings });
-                visitEnvSink(node, field(node, "function"), field(node, "arguments"), { facts, signal });
+                visitEnvSink(node, field(node, "function"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings });
                 break;
             case "new_expression": {
-                visitEnvSink(node, field(node, "constructor"), field(node, "arguments"), { facts, signal });
+                visitEnvSink(node, field(node, "constructor"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings });
                 const constructor = field(node, "constructor");
                 if (constructor?.type === "member_expression") {
                     // new ffi.Library("libc", {...})
@@ -2546,19 +2546,32 @@ function isProcessEnv(node) {
 const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end)$/;
 const ENV_SEARCH_NODES = 400;
 
-function visitEnvSink(node, callee, args, { facts, signal }) {
+// process.env, globalThis.process.env, or .env of process imported from "process"/"node:process";
+// not the env field of a local object named process.
+function isNodeEnv(node, nativeBindings) {
+    if (node.type !== "member_expression" || node.endIndex - node.startIndex > 256) return false;
+    if (text(field(node, "property")) !== "env") return false;
+    const object = unwrapTypeOnly(field(node, "object"));
+    if (!object) return false;
+    const name = withoutComments(object).replace(/\s+/g, "");
+    if (nativeBindings.get(name) === "process") return true;
+    return PROCESS_OBJECTS.has(name) && !isNameShadowed(rootIdentifierOf(object), name.split(".")[0]);
+}
+
+function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings }) {
     if (facts.operations.envDump || !callee || !args || callee.endIndex - callee.startIndex > 256) return;
     const name = text(callee).replace(/\s+/g, "");
-    if (!ENV_SINK.test(name)) return;
+    const send = node.type === "call_expression" && netMethodOf(unwrapTypeOnly(callee), callTarget(node), netBindings);
+    if (!ENV_SINK.test(name) && !send) return;
     const stack = [args];
     let seen = 0;
     while (stack.length && ++seen <= ENV_SEARCH_NODES) {
         const current = stack.pop();
-        if (current.type === "member_expression" && isProcessEnv(current)) {
+        if (isNodeEnv(current, nativeBindings)) {
             const parent = parentOf(current);
             const read = (parent?.type === "member_expression" || parent?.type === "subscript_expression") &&
                 sameNode(field(parent, "object"), current);
-            if (!read && !isNameShadowed(rootIdentifierOf(current), "process")) {
+            if (!read) {
                 facts.operations.envDump = true;
                 signal("env_dump", `process.env -> ${name.slice(0, 60)}`, current);
                 return;
