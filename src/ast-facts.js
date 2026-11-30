@@ -2585,7 +2585,9 @@ function rootOf(node) {
 function unwrapExpression(node) {
     let current = node;
     for (let i = 0; current && i < 64; i++) {
-        if (current.type === "parenthesized_expression" && current.namedChildCount === 1) current = current.namedChild(0);
+        const inner = current.type === "parenthesized_expression" &&
+            (named(current) || []).filter(c => c.type !== "comment");
+        if (inner && inner.length === 1) current = inner[0];
         else if (TS_WRAPPERS.has(current.type)) current = tsInner(current);
         else break;
     }
