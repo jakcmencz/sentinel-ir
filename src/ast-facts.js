@@ -1709,6 +1709,7 @@ function extractFromTree(ast) {
     const fsBindings = spawnBindingsOf(ast.root, FS_BINDING_SPEC);
     const netBindings = spawnBindingsOf(ast.root, NET_BINDING_SPEC);
     const nativeBindings = nativeBindingsOf(ast.root);
+    const envReads = {};
     const evalAliases = evalAliasBindingsOf(ast.root);
     const routes = new Set();
     const exportsFound = new Set();
@@ -1725,10 +1726,10 @@ function extractFromTree(ast) {
         switch (node.type) {
             case "call_expression":
                 visitCall(node, { facts, routes, imports, calls, signal, spawnBindings, fsBindings, netBindings, evalAliases, nativeBindings });
-                visitEnvSink(node, field(node, "function"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings });
+                visitEnvSink(node, field(node, "function"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings, envReads });
                 break;
             case "new_expression": {
-                visitEnvSink(node, field(node, "constructor"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings });
+                visitEnvSink(node, field(node, "constructor"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings, envReads });
                 const constructor = field(node, "constructor");
                 if (constructor?.type === "member_expression") {
                     // new ffi.Library("libc", {...})
@@ -2572,23 +2573,90 @@ function isNodeEnv(node, nativeBindings) {
     return PROCESS_OBJECTS.has(name) && !isNameShadowed(root, name.split(".")[0]);
 }
 
-// process.env[k] anywhere in the file (a separate mapper) may turn the names back into values.
-function readsEnvByVariableName(node) {
+const ENV_READ_SEARCH_NODES = 500000;
+const LITERAL_INDEX = new Set(["string", "number"]);
+
+function rootOf(node) {
     let root = node;
     while (parentOf(root)) root = parentOf(root);
-    return /\benv\s*\)*\s*\[\s*(?![\s'"`\d])/.test(text(root));
+    return root;
 }
 
-function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings }) {
+function unwrapExpression(node) {
+    let current = node;
+    for (let i = 0; current && i < 64; i++) {
+        if (current.type === "parenthesized_expression" && current.namedChildCount === 1) current = current.namedChild(0);
+        else if (TS_WRAPPERS.has(current.type)) current = tsInner(current);
+        else break;
+    }
+    return current;
+}
+
+// Local names for process.env (const e = process.env; const { env: vars } = process), and
+// whether the file reads process.env[k] or e[k] with a variable key anywhere (a separate
+// mapper may turn the names back into values). Not scope-checked: a miss would let values through.
+function envAliasesOf(root, nativeBindings) {
+    const aliases = new Set();
+    const pairs = [];
+    const reads = [];
+    const isProcess = n => n?.type === "identifier" && (nativeBindings.get(text(n)) === "process" ||
+        (PROCESS_OBJECTS.has(text(n)) && !isNameShadowed(n, text(n))));
+    const isEnv = n => {
+        const node = unwrapExpression(n);
+        if (!node) return false;
+        if (node.type === "identifier") return aliases.has(text(node));
+        if (node.type === "member_expression") return isNodeEnv(node, nativeBindings);
+        return node.type === "subscript_expression" && stringLiteral(field(node, "index")) === "env" &&
+            isProcess(unwrapExpression(field(node, "object")));
+    };
+    const stack = [root];
+    let seen = 0;
+    while (stack.length && ++seen <= ENV_READ_SEARCH_NODES) {
+        const current = stack.pop();
+        if (current.type === "variable_declarator" || current.type === "assignment_expression") {
+            const left = field(current, current.type === "variable_declarator" ? "name" : "left");
+            const right = field(current, current.type === "variable_declarator" ? "value" : "right");
+            if (left?.type === "identifier" && right) pairs.push([text(left), right]);
+            if (left?.type === "object_pattern" && isProcess(unwrapExpression(right))) {
+                for (const p of named(left) || []) {
+                    if (p.type === "shorthand_property_identifier_pattern" && text(p) === "env") aliases.add("env");
+                    if (p.type === "pair_pattern" && text(field(p, "key")).replace(/['"]/g, "") === "env") {
+                        let value = field(p, "value");
+                        if (value?.type === "assignment_pattern") value = field(value, "left");
+                        if (value?.type === "identifier") aliases.add(text(value));
+                    }
+                }
+            }
+        } else if (current.type === "subscript_expression") {
+            const index = unwrapExpression(field(current, "index"));
+            if (index && !LITERAL_INDEX.has(index.type) &&
+                !(index.type === "template_string" && !named(index)?.some(c => c.type === "template_substitution"))) {
+                reads.push(field(current, "object"));
+            }
+        }
+        for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
+    }
+    for (let changed = true, round = 0; changed && round < 16; round++) {
+        changed = false;
+        for (const [name, value] of pairs) {
+            if (!aliases.has(name) && isEnv(value)) { aliases.add(name); changed = true; }
+        }
+    }
+    return { aliases, readsValues: reads.some(isEnv) };
+}
+
+function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings, envReads }) {
     if (facts.operations.envDump || !callee || !args || callee.endIndex - callee.startIndex > 256) return;
     const name = text(callee).replace(/\s+/g, "");
     const send = node.type === "call_expression" && netMethodOf(unwrapTypeOnly(callee), callTarget(node), netBindings);
     if (!ENV_SINK.test(name) && !send) return;
+    const envAliases = () => (envReads.value ??= envAliasesOf(rootOf(node), nativeBindings));
     const stack = [args];
     let seen = 0;
     while (stack.length && ++seen <= ENV_SEARCH_NODES) {
         const current = stack.pop();
-        if (isNodeEnv(current, nativeBindings)) {
+        if (isNodeEnv(current, nativeBindings) ||
+            (current.type === "identifier" && envAliases().aliases.has(text(current)))) {
             let outer = current;
             while (parentOf(outer)?.type === "parenthesized_expression") outer = parentOf(outer);
             const parent = parentOf(outer);
@@ -2600,8 +2668,8 @@ function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBi
             const fn = call?.type === "call_expression" ? field(call, "function") : null;
             // Any second mention of env in the sent value (a mapper reading process.env[k],
             // process['env'], Array.from(..., k => ...)) may turn the names back into values.
-            const namesOnly = fn && parent.namedChildCount === 1 && text(args).match(/\benv\b/g).length === 1 &&
-                !readsEnvByVariableName(node) &&
+            const namesOnly = fn && parent.namedChildCount === 1 && (text(args).match(/\benv\b/g) || []).length <= 1 &&
+                !envAliases().readsValues &&
                 ENV_NAMES_ONLY.test(text(fn).replace(/\s+/g, "")) &&
                 !isNameShadowed(fn, text(fn).split(".")[0].trim());
             if (!read && !namesOnly) {
