@@ -2594,6 +2594,15 @@ function unwrapExpression(node) {
     return current;
 }
 
+// process.env[k] = v and delete process.env[k] change the environment; they do not read a value.
+function isEnvWrite(node) {
+    let outer = node;
+    while (parentOf(outer)?.type === "parenthesized_expression") outer = parentOf(outer);
+    const parent = parentOf(outer);
+    if (parent?.type === "assignment_expression") return sameNode(field(parent, "left"), outer);
+    return parent?.type === "unary_expression" && text(field(parent, "operator")) === "delete";
+}
+
 // Local names for process.env (const e = process.env; const { env: vars } = process), and
 // whether the file reads process.env[k] or e[k] with a variable key anywhere (a separate
 // mapper may turn the names back into values). Not scope-checked: a miss would let values through.
@@ -2632,7 +2641,8 @@ function envAliasesOf(root, nativeBindings) {
         } else if (current.type === "subscript_expression") {
             const index = unwrapExpression(field(current, "index"));
             if (index && !LITERAL_INDEX.has(index.type) &&
-                !(index.type === "template_string" && !named(index)?.some(c => c.type === "template_substitution"))) {
+                !(index.type === "template_string" && !named(index)?.some(c => c.type === "template_substitution")) &&
+                !isEnvWrite(current)) {
                 reads.push(field(current, "object"));
             }
         }

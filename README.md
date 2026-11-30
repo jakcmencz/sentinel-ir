@@ -503,6 +503,7 @@ through an alias (`const e = process.env; e[k]`, `const { env: vars } = process;
 environment (`Object.entries(process.env)`, `for k, v in os.environ.items()`).
 An alias sent whole (`const e = process.env; send(JSON.stringify(e))`) counts like
 `process.env` (0.5.20); aliases are matched by name in the whole file, not per scope.
+Setting or deleting a variable (`process.env[k] = v`, `delete e[k]`) is not a read (0.5.21).
 Not counted: `spawn(..., { env: process.env })`, a request made in a different file, and
 Rust (`std::env::vars()` stays a `secret_access` signal).
 
