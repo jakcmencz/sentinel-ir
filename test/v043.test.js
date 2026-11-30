@@ -11,16 +11,21 @@ const analyze = (code, language) => SentinelIR.analyze(code, language ? { langua
 
 test('large valid JavaScript is analyzed in near-linear time', () => {
   const unit = i => `function f${i}(a){ const x = require('fs'); if(a){ return x.readFileSync(a+'${i}'); } return [1,2,3].map(y=>y*${i}); }\n`;
-  const code = Array.from({ length: 4000 }, (_, i) => unit(i)).join('') + 'eval(process.argv[2]);\n';
+  const source = n => Array.from({ length: n }, (_, i) => unit(i)).join('') + 'eval(process.argv[2]);\n';
+  const time = code => { const start = process.hrtime.bigint(); const ir = analyze(code); return [Number(process.hrtime.bigint() - start) / 1e6, ir]; };
+  const small = source(500);
+  const code = source(4000);
   assert.ok(code.length > 450 * 1024);
-  const start = Date.now();
-  const ir = analyze(code);
-  const ms = Date.now() - start;
+  time(small);
+  const smallMs = Math.min(time(small)[0], time(small)[0], time(small)[0]);
+  const [ms, ir] = time(code);
   assert.equal(ir.analysisStatus, 'complete');
   assert.equal(ir.facts.operations.dynamicEval, true);
   assert.ok(ir.facts.riskSignals.some(s => s.line === 4001));
-  // 0.4.2 needed 14-28 s here; the fix brings it to about 2 s.
-  assert.ok(ms < 10000, `took ${ms} ms`);
+  // 8x the code: linear is 8x the time, quadratic 64x. 0.5.20 takes about 10x, 0.4.2
+  // took 51x (40 s on Linux). A ratio, not a time limit, so a slow runner does not fail it.
+  assert.ok(ms / smallMs < 24, `500 units ${smallMs.toFixed(0)} ms, 4000 units ${ms.toFixed(0)} ms`);
+  assert.ok(ms < 60000, `took ${ms.toFixed(0)} ms`);
 });
 
 test('many top-level declarations still resolve shadowing per scope', () => {
@@ -91,6 +96,14 @@ test('parser failure without a tree keeps the old reason and no parseError', () 
   const ir = analyze('x = 1', 'cobol');
   assert.equal(ir.analysisStatus, 'incomplete');
   assert.equal('parseError' in ir.facts, false);
+});
+
+test('3000 nested blocks do not overflow the call stack', () => {
+  // 0.5.20 walked the tree recursively and gave "incomplete" here, and sometimes at 1500.
+  const deep = 'function g(c){\n' + 'if (c) {\n'.repeat(3000) + 'eval(c);\n' + '}\n'.repeat(3000) + '}\n';
+  const ir = analyze(deep);
+  assert.equal(ir.analysisStatus, 'complete', ir.facts.error);
+  assert.equal(ir.facts.operations.dynamicEval, true);
 });
 
 test('deeply nested control flow and many writes stay fast', () => {
