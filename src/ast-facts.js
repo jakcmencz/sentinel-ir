@@ -301,17 +301,21 @@ function importRequireClauseOf(node) {
 
 // Like walk(), but skips type-only syntax so `typeof import("fs")` in a type
 // position is not read as a runtime import.
-function walkRuntime(node, visit) {
-    if (!node) return;
-    visit(node);
-    let children = named(node) || node.children || [];
-    if (node.type === "as_expression" || node.type === "satisfies_expression") {
-        children = children.slice(0, 1);
-    } else if (node.type === "type_assertion") {
-        children = children.slice(-1);
-    }
-    for (const child of children) {
-        if (!TYPE_ONLY_NODES.has(child.type)) walkRuntime(child, visit);
+// A stack, not recursion, so deeply nested blocks do not overflow the call stack.
+function walkRuntime(root, visit) {
+    const stack = root ? [root] : [];
+    while (stack.length) {
+        const node = stack.pop();
+        visit(node);
+        let children = named(node) || node.children || [];
+        if (node.type === "as_expression" || node.type === "satisfies_expression") {
+            children = children.slice(0, 1);
+        } else if (node.type === "type_assertion") {
+            children = children.slice(-1);
+        }
+        for (let i = children.length - 1; i >= 0; i--) {
+            if (!TYPE_ONLY_NODES.has(children[i].type)) stack.push(children[i]);
+        }
     }
 }
 
@@ -590,8 +594,10 @@ function scannedVarScopeHasBinding(scope, name) {
         return false;
     }
 
-    function scan(node) {
-        for (const child of named(node) || []) {
+    // A stack, not recursion: deeply nested blocks would overflow the call stack.
+    const stack = [scope];
+    while (stack.length) {
+        for (const child of named(stack.pop()) || []) {
             // A nested function has its own var scope.
             if (FUNCTION_SCOPE_TYPES.has(child.type)) continue;
 
@@ -612,13 +618,11 @@ function scannedVarScopeHasBinding(scope, name) {
                 continue;
             }
 
-            if (scan(child)) return true;
+            stack.push(child);
         }
-
-        return false;
     }
 
-    return scan(scope);
+    return false;
 }
 
 function functionScopeHasBinding(scope, name) {

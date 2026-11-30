@@ -98,6 +98,14 @@ test('parser failure without a tree keeps the old reason and no parseError', () 
   assert.equal('parseError' in ir.facts, false);
 });
 
+test('3000 nested blocks do not overflow the call stack', () => {
+  // 0.5.20 walked the tree recursively and gave "incomplete" here, and sometimes at 1500.
+  const deep = 'function g(c){\n' + 'if (c) {\n'.repeat(3000) + 'eval(c);\n' + '}\n'.repeat(3000) + '}\n';
+  const ir = analyze(deep);
+  assert.equal(ir.analysisStatus, 'complete', ir.facts.error);
+  assert.equal(ir.facts.operations.dynamicEval, true);
+});
+
 test('deeply nested control flow and many writes stay fast', () => {
     const deep = 'function g(c){\n' + 'if (c) {\n'.repeat(1500) + 'eval(c);\n' + '}\n'.repeat(1500) + '}\n';
     const writes = Array.from({ length: 8000 }, (_, i) => `x${i % 50} = eval; x${i % 50} = ${i};\n`).join('') + 'x1(input);\n';
