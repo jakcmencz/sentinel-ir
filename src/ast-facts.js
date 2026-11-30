@@ -2553,7 +2553,7 @@ const ENV_SEARCH_NODES = 400;
 function isNodeEnv(node, nativeBindings) {
     if (node.type !== "member_expression" || node.endIndex - node.startIndex > 256) return false;
     if (text(field(node, "property")) !== "env") return false;
-    const object = unwrapTypeOnly(field(node, "object"));
+    const object = unwrapExpression(field(node, "object"));
     if (!object) return false;
     const name = withoutComments(object).replace(/\s+/g, "");
     const root = rootIdentifierOf(object);
@@ -2656,9 +2656,10 @@ function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBi
     while (stack.length && ++seen <= ENV_SEARCH_NODES) {
         const current = stack.pop();
         if (isNodeEnv(current, nativeBindings) ||
-            (current.type === "identifier" && envAliases().aliases.has(text(current)))) {
+            ((current.type === "identifier" || current.type === "shorthand_property_identifier") &&
+                envAliases().aliases.has(text(current)))) {
             let outer = current;
-            while (parentOf(outer)?.type === "parenthesized_expression") outer = parentOf(outer);
+            while (parentOf(outer)?.type === "parenthesized_expression" || TS_WRAPPERS.has(parentOf(outer)?.type)) outer = parentOf(outer);
             const parent = parentOf(outer);
             const read = (parent?.type === "member_expression" || parent?.type === "subscript_expression") &&
                 sameNode(field(parent, "object"), outer);
