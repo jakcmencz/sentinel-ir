@@ -2679,7 +2679,7 @@ function isProcessEnv(node) {
 // process.env.NAME, Object.entries(process.env), an alias
 // (const e = process.env) and spawn(..., { env: process.env }) are not counted.
 const ENV_NAMES_ONLY = /^(Object\.keys|Object\.getOwnPropertyNames|Reflect\.ownKeys)$/;
-const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end|sendBeacon)$/;
+const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end|sendBeacon|open)$|^(WebSocket|EventSource)$/;
 const ENV_SEARCH_NODES = 400;
 const BROWSER_REQUESTS = new Set(["XMLHttpRequest", "WebSocket", "EventSource"]);
 const BROWSER_STORES = new Set(["localStorage", "sessionStorage"]);
@@ -2788,7 +2788,11 @@ function visitBrowserAssignment(node, { facts, calls, signal, nativeBindings, en
     if (left?.type !== "member_expression" || !right) return;
     const property = text(field(left, "property"));
     if (property === "src") markScriptSource(unwrapExpression(field(left, "object")), right, node, { facts, calls, signal });
-    if (!["src", "href", "action", "location"].includes(property)) return;
+    // img/script/iframe .src loads at once; location / location.href navigates.
+    const host = withoutComments(field(left, "object")).replace(/\s+/g, "");
+    const navigates = (property === "location" && /^(window|self|globalThis|document|top|parent)$/.test(host)) ||
+        (property === "href" && /^((window|self|globalThis|document|top|parent)\.)?location$/.test(host));
+    if (property !== "src" && !navigates) return;
     // No env, cookie or storage anywhere in the file: nothing to carry.
     envReads.mentions ??= /\benv\b|cookie|Storage/.test(text(rootOf(node)));
     if (!envReads.mentions) return;
@@ -2829,6 +2833,13 @@ function isNodeEnv(node, nativeBindings) {
 const ENV_READ_SEARCH_NODES = 500000;
 const LITERAL_INDEX = new Set(["string", "number"]);
 const COPY_METHODS = new Set(["push", "unshift", "set", "add", "assign"]);
+
+// e[k], not e["API_TOKEN"] or e[`HOME`]: the key is chosen at run time.
+function variableKey(subscript) {
+    const index = unwrapExpression(field(subscript, "index"));
+    return Boolean(index && !LITERAL_INDEX.has(index.type) &&
+        !(index.type === "template_string" && !named(index)?.some(c => c.type === "template_substitution")));
+}
 
 function rootOf(node) {
     let root = node;
@@ -2900,7 +2911,7 @@ function envAliasesOf(root, nativeBindings) {
             const right = unwrapExpression(field(current, "right"));
             if (left?.type === "subscript_expression" && right?.type === "subscript_expression") {
                 const target = unwrapExpression(field(left, "object"));
-                if (target?.type === "identifier") copies.push([text(target), field(right, "object")]);
+                if (target?.type === "identifier" && variableKey(right)) copies.push([text(target), field(right, "object")]);
             }
         } else if (current.type === "call_expression") {
             const fn = field(current, "function");
@@ -2916,15 +2927,12 @@ function envAliasesOf(root, nativeBindings) {
                 } else if (target?.type === "identifier") {
                     for (const a of list) {
                         const value = unwrapExpression(a);
-                        if (value?.type === "subscript_expression") copies.push([text(target), field(value, "object")]);
+                        if (value?.type === "subscript_expression" && variableKey(value)) copies.push([text(target), field(value, "object")]);
                     }
                 }
             }
         } else if (current.type === "subscript_expression") {
-            const index = unwrapExpression(field(current, "index"));
-            if (index && !LITERAL_INDEX.has(index.type) &&
-                !(index.type === "template_string" && !named(index)?.some(c => c.type === "template_substitution")) &&
-                !isEnvWrite(current)) {
+            if (variableKey(current) && !isEnvWrite(current)) {
                 reads.push(field(current, "object"));
             }
         }

@@ -506,7 +506,7 @@ An alias sent whole (`const e = process.env; send(JSON.stringify(e))`) counts li
 Setting or deleting a variable (`process.env[k] = v`, `delete e[k]`) is not a read (0.5.21).
 Values kept in a variable and sent later count too (0.5.22):
 `const v = Object.values(process.env)`, `Object.keys(process.env).map(k => process.env[k])`,
-`for (const k in process.env) out[k] = process.env[k]`, `out.push(e[k])`, `Object.assign(o, process.env)`,
+`for (const k in process.env) out[k] = process.env[k]`, `out.push(e[k])`, `Object.assign(o, process.env)` (one fixed key such as `out.push(process.env.APP_REGION)` is not),
 `{ ...process.env }`, and a variable holding one of those; matched by name in the whole file.
 Rust `std::env::vars()` / `vars_os()` collected or mapped (not filtered, searched or looped
 over) is `env_dump` (0.5.22).
@@ -517,7 +517,7 @@ Not counted: `spawn(..., { env: process.env })` and a request made in a differen
 | Fact | Risk | Examples |
 |---|---|---|
 | `browserStorageDump` / `browser_storage_dump` | (no risk alone) | `document.cookie`, `localStorage` or `sessionStorage` (also `window.`) handed whole to a send call or a request address: `fetch(url + encodeURIComponent(document.cookie))`, `JSON.stringify(localStorage)`, `{ ...sessionStorage }`, `new Image().src = url + document.cookie`, also through a variable |
-| `browserExfiltration` / `browser_exfiltration` | critical | `browserStorageDump` and a request (`fetch`, `navigator.sendBeacon`, `XMLHttpRequest`, `WebSocket`, an image or link address) in the same file |
+| `browserExfiltration` / `browser_exfiltration` | critical | `browserStorageDump` and a request (`fetch`, `navigator.sendBeacon`, `XMLHttpRequest`, `WebSocket`, `EventSource`, an element `src`, `location` / `location.href`) in the same file |
 
 One value (`localStorage.getItem("token")`, `document.cookie.match(/csrf=…/)`) in a request
 stays `medium`. Sentinel-IR does not report cross-site scripting in the page's own code
