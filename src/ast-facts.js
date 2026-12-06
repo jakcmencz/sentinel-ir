@@ -495,6 +495,7 @@ let bindingCache = null;
 let declCache = null;
 // Per name: what hiddenCallee / isFunctionConstructorRef found through its assigned values.
 let resolvedCache = null;
+let plainCache = null;
 let parentCache = null;
 
 // tree-sitter finds a node's parent by walking down from the root, so asking
@@ -1697,6 +1698,7 @@ function extractFrom(ast) {
     pathCache = new Map();
     declCache = null;
     resolvedCache = null;
+    plainCache = null;
     try {
         return extractFromTree(ast);
     } finally {
@@ -2822,8 +2824,7 @@ function visitBrowserAssignment(node, { facts, calls, signal, nativeBindings, en
     // img/script/iframe .src and a <link> .href load at once; location / location.href navigates.
     // o.src of a plain object ({}) loads nothing.
     const host = object ? withoutComments(object).replace(/\s+/g, "") : "";
-    const loads = property === "src" && !(object?.type === "identifier" &&
-        assignedValues(object).length > 0 && assignedValues(object).every(v => unwrapExpression(v)?.type === "object"));
+    const loads = property === "src" && !isPlainObject(object);
     const navigates = bareLocation ||
         (property === "location" && /^(window|self|globalThis|document|top|parent)$/.test(host)) ||
         (property === "href" && (LOCATION.test(host) ||
@@ -3022,6 +3023,24 @@ function opensRequest(callee) {
         (object?.type === "identifier" && Boolean(resolvedThrough(object, "xhr", isXmlHttpRequest)));
 }
 
+// Every value the name is given is an object literal ({}), and no enclosing
+// function takes it as a parameter (that may hold an element instead).
+function isPlainObject(ref) {
+    if (ref?.type !== "identifier") return false;
+    const name = text(ref);
+    plainCache ??= new Map();
+    if (!plainCache.has(name)) {
+        const values = assignedValues(ref);
+        plainCache.set(name, values.length > 0 && values.every(v => unwrapExpression(v)?.type === "object"));
+    }
+    if (!plainCache.get(name)) return false;
+    for (let current = parentOf(ref), depth = 0; current && depth < 200; current = parentOf(current), depth++) {
+        if (!FUNCTION_SCOPE_TYPES.has(current.type)) continue;
+        if (bindingPatternHasName(field(current, "parameters") || field(current, "parameter"), name)) return false;
+    }
+    return true;
+}
+
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings, envReads }) {
     if ((facts.operations.envDump && facts.operations.browserStorageDump) || !callee || !args ||
         callee.endIndex - callee.startIndex > 256) return;
@@ -3029,7 +3048,9 @@ function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBi
     const send = node.type === "call_expression" && netMethodOf(unwrapTypeOnly(callee), callTarget(node), netBindings);
     const opens = opensRequest(unwrapTypeOnly(callee));
     const request = node.type === "new_expression" && browserRequestName(callee);
-    if (!ENV_SINK.test(name) && !send && !opens && !request) return;
+    const host = /^(window|self|globalThis)\./.exec(name);
+    const sink = ENV_SINK.test(name) && !(host && isNameShadowed(unwrapTypeOnly(callee), host[1]));
+    if (!sink && !send && !opens && !request) return;
     const found = wholeSecretIn(args, () => (envReads.value ??= envAliasesOf(rootOf(node), nativeBindings)), nativeBindings);
     if (!found) return;
     markWholeSecret(found, name, { facts, signal });
