@@ -3048,7 +3048,7 @@ function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBi
     const send = node.type === "call_expression" && netMethodOf(unwrapTypeOnly(callee), callTarget(node), netBindings);
     const opens = opensRequest(unwrapTypeOnly(callee));
     const request = node.type === "new_expression" && browserRequestName(callee);
-    const host = /^(window|self|globalThis)\./.exec(name);
+    const host = /^(window|self|globalThis)\.fetch$/.exec(name);
     const sink = ENV_SINK.test(name) && !(host && isNameShadowed(unwrapTypeOnly(callee), host[1]));
     if (!sink && !send && !opens && !request) return;
     const found = wholeSecretIn(args, () => (envReads.value ??= envAliasesOf(rootOf(node), nativeBindings)), nativeBindings);
