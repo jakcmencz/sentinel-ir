@@ -2338,21 +2338,20 @@ function resolvedThrough(identifier, kind, resolveValue) {
 function assignedValues(identifier) {
     if (!declCache) {
         declCache = new Map();
-        const stack = [rootOf(identifier)];
-        let seen = 0;
-        while (stack.length && ++seen <= DECL_SEARCH_NODES) {
-            const current = stack.pop();
+        const root = rootOf(identifier);
+        // descendantsOfType searches inside the parser, far cheaper than walking every node here.
+        const nodes = typeof root.descendantsOfType === "function"
+            ? root.descendantsOfType(["variable_declarator", "assignment_expression"]).slice(0, DECL_SEARCH_NODES) : [];
+        for (const current of nodes) {
             const declarator = current.type === "variable_declarator";
-            if (declarator || (current.type === "assignment_expression" && text(current.children?.[1]) === "=")) {
-                const left = unwrapTypeOnly(field(current, declarator ? "name" : "left"));
-                const right = field(current, declarator ? "value" : "right");
-                if (left?.type === "identifier" && right) {
-                    const name = text(left);
-                    if (!declCache.has(name)) declCache.set(name, []);
-                    declCache.get(name).push(right);
-                }
+            if (!declarator && text(current.children?.[1]) !== "=") continue;
+            const left = unwrapTypeOnly(field(current, declarator ? "name" : "left"));
+            const right = field(current, declarator ? "value" : "right");
+            if (left?.type === "identifier" && right) {
+                const name = text(left);
+                if (!declCache.has(name)) declCache.set(name, []);
+                declCache.get(name).push(right);
             }
-            for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
         }
     }
     return declCache.get(text(identifier)) || [];
@@ -2687,6 +2686,7 @@ function browserStoreOf(node) {
     }
     if (node.type !== "member_expression" || node.endIndex - node.startIndex > 128) return null;
     const property = text(field(node, "property"));
+    if (property !== "cookie" && !BROWSER_STORES.has(property)) return null;
     const object = unwrapExpression(field(node, "object"));
     if (!object) return null;
     const host = withoutComments(object).replace(/\s+/g, "");
@@ -2782,7 +2782,9 @@ function visitBrowserAssignment(node, { facts, calls, signal, nativeBindings, en
     const property = text(field(left, "property"));
     if (property === "src") markScriptSource(unwrapExpression(field(left, "object")), right, node, { facts, calls, signal });
     if (!["src", "href", "action", "location"].includes(property)) return;
-    if (!/\benv\b|cookie|Storage|\w/.test(text(right))) return;
+    // No env, cookie or storage anywhere in the file: nothing to carry.
+    envReads.mentions ??= /\benv\b|cookie|Storage/.test(text(rootOf(node)));
+    if (!envReads.mentions) return;
     const found = wholeSecretIn(right, () => (envReads.value ??= envAliasesOf(rootOf(node), nativeBindings)), nativeBindings);
     if (!found) return;
     const sink = `${withoutComments(left).replace(/\s+/g, "").slice(0, 60)} =`;
@@ -2819,6 +2821,7 @@ function isNodeEnv(node, nativeBindings) {
 
 const ENV_READ_SEARCH_NODES = 500000;
 const LITERAL_INDEX = new Set(["string", "number"]);
+const COPY_METHODS = new Set(["push", "unshift", "set", "add", "assign"]);
 
 function rootOf(node) {
     let root = node;
@@ -2893,17 +2896,22 @@ function envAliasesOf(root, nativeBindings) {
                 if (target?.type === "identifier") copies.push([text(target), field(right, "object")]);
             }
         } else if (current.type === "call_expression") {
-            const fn = unwrapExpression(field(current, "function"));
+            const fn = field(current, "function");
             const method = fn?.type === "member_expression" ? text(field(fn, "property")) : null;
-            const target = method && unwrapExpression(field(fn, "object"));
-            const list = args(current);
-            if (target?.type === "identifier" && ["push", "unshift", "set", "add"].includes(method)) {
-                for (const a of list) {
-                    const value = unwrapExpression(a);
-                    if (value?.type === "subscript_expression") copies.push([text(target), field(value, "object")]);
+            if (method && COPY_METHODS.has(method)) {
+                const target = unwrapExpression(field(fn, "object"));
+                const list = args(current);
+                if (method === "assign") {
+                    const into = unwrapExpression(list[0]);
+                    if (text(target) === "Object" && into?.type === "identifier") {
+                        for (const a of list.slice(1)) copies.push([text(into), a]);
+                    }
+                } else if (target?.type === "identifier") {
+                    for (const a of list) {
+                        const value = unwrapExpression(a);
+                        if (value?.type === "subscript_expression") copies.push([text(target), field(value, "object")]);
+                    }
                 }
-            } else if (text(fn).replace(/\s+/g, "") === "Object.assign" && unwrapExpression(list[0])?.type === "identifier") {
-                for (const a of list.slice(1)) copies.push([text(unwrapExpression(list[0])), a]);
             }
         } else if (current.type === "subscript_expression") {
             const index = unwrapExpression(field(current, "index"));
