@@ -491,6 +491,10 @@ function nameMatches(value, name) {
 // collected once per analysis; looking up every name with a fresh walk made a
 // large file cost references x scope size.
 let bindingCache = null;
+// Name -> values assigned to it anywhere in the file (const f = v; f = v), not scope-checked.
+let declCache = null;
+// Per name: what hiddenCallee / isFunctionConstructorRef found through its assigned values.
+let resolvedCache = null;
 let parentCache = null;
 
 // tree-sitter finds a node's parent by walking down from the root, so asking
@@ -1659,7 +1663,9 @@ function emptyFacts() {
             dynamicReference: false,
             suspiciousText: false,
             envDump: false,
-            envExfiltration: false
+            envExfiltration: false,
+            browserStorageDump: false,
+            browserExfiltration: false
         },
         dangerous: [],
         riskSignals: []
@@ -1685,14 +1691,16 @@ function extract(content, language = "javascript") {
 }
 
 function extractFrom(ast) {
-    const outer = [bindingCache, parentCache, pathCache];
+    const outer = [bindingCache, parentCache, pathCache, declCache, resolvedCache];
     bindingCache = new Map();
     parentCache = new Map();
     pathCache = new Map();
+    declCache = null;
+    resolvedCache = null;
     try {
         return extractFromTree(ast);
     } finally {
-        [bindingCache, parentCache, pathCache] = outer;
+        [bindingCache, parentCache, pathCache, declCache, resolvedCache] = outer;
     }
 }
 
@@ -1731,10 +1739,22 @@ function extractFromTree(ast) {
             case "call_expression":
                 visitCall(node, { facts, routes, imports, calls, signal, spawnBindings, fsBindings, netBindings, evalAliases, nativeBindings });
                 visitEnvSink(node, field(node, "function"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings, envReads });
+                visitScriptAttribute(node, { facts, calls, signal });
                 break;
             case "new_expression": {
                 visitEnvSink(node, field(node, "constructor"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings, envReads });
                 const constructor = field(node, "constructor");
+                // Browser requests: new XMLHttpRequest(), new WebSocket(url), new EventSource(url)
+                if (constructor?.type === "identifier" && BROWSER_REQUESTS.has(text(constructor)) && !isNameShadowed(constructor, text(constructor))) {
+                    facts.operations.outboundHttp = true;
+                    calls.network.add(text(constructor));
+                    signal("outbound_http", text(constructor), node);
+                }
+                if (constructor && isFunctionConstructorRef(constructor)) {
+                    facts.operations.dynamicEval = true;
+                    calls.dynamic.add(`new ${codeText(constructor)}`);
+                    signal("dynamic_code", `new ${codeText(constructor)}`, node);
+                }
                 if (constructor?.type === "member_expression") {
                     // new ffi.Library("libc", {...})
                     const object = exprText(field(constructor, "object")).split("\n")[0];
@@ -1781,6 +1801,7 @@ function extractFromTree(ast) {
                 break;
             case "assignment_expression":
                 visitAssignment(node, { exportsFound });
+                visitBrowserAssignment(node, { facts, calls, signal, nativeBindings, envReads });
                 break;
             case "export_statement":
                 visitExport(node, { exportsFound });
@@ -2298,6 +2319,64 @@ function visitModuleSource(source, how, node, { facts, calls, signal }) {
     }
 }
 
+const DECL_SEARCH_NODES = 500000;
+// Memoized per name and kind, so a name assigned in thousands of places is resolved once.
+function resolvedThrough(identifier, kind, resolveValue) {
+    resolvedCache ??= new Map();
+    const key = `${kind}:${text(identifier)}`;
+    if (resolvedCache.has(key)) return resolvedCache.get(key);
+    resolvedCache.set(key, null);
+    let result = null;
+    for (const value of assignedValues(identifier)) {
+        result = resolveValue(value);
+        if (result) break;
+    }
+    resolvedCache.set(key, result);
+    return result;
+}
+
+function assignedValues(identifier) {
+    if (!declCache) {
+        declCache = new Map();
+        const root = rootOf(identifier);
+        // descendantsOfType searches inside the parser, far cheaper than walking every node here.
+        const nodes = typeof root.descendantsOfType === "function"
+            ? root.descendantsOfType(["variable_declarator", "assignment_expression"]).slice(0, DECL_SEARCH_NODES) : [];
+        for (const current of nodes) {
+            const declarator = current.type === "variable_declarator";
+            if (!declarator && text(current.children?.[1]) !== "=") continue;
+            const left = unwrapTypeOnly(field(current, declarator ? "name" : "left"));
+            const right = field(current, declarator ? "value" : "right");
+            if (left?.type === "identifier" && right) {
+                const name = text(left);
+                if (!declCache.has(name)) declCache.set(name, []);
+                declCache.get(name).push(right);
+            }
+        }
+    }
+    return declCache.get(text(identifier)) || [];
+}
+
+const FUNCTION_LITERALS = new Set(["arrow_function", "function_expression", "function", "generator_function", "generator_function_expression"]);
+
+// The Function constructor reached without naming it: (() => {}).constructor,
+// (async function () {}).constructor, Object.getPrototypeOf(function* () {}).constructor, or a name bound to one.
+function isFunctionConstructorRef(node, depth = 0) {
+    const current = unwrapExpression(node);
+    if (!current || depth > 40) return false;
+    if (current.type === "identifier") {
+        return Boolean(resolvedThrough(current, "ctor", value => isFunctionConstructorRef(value, depth + 10)));
+    }
+    const property = current.type === "member_expression" ? text(field(current, "property"))
+        : current.type === "subscript_expression" ? constantString(field(current, "index")) : null;
+    if (property !== "constructor") return false;
+    let object = unwrapExpression(field(current, "object"));
+    if (object?.type === "call_expression" && text(field(object, "function")).replace(/\s+/g, "") === "Object.getPrototypeOf") {
+        object = unwrapExpression(args(object)[0]);
+    }
+    return FUNCTION_LITERALS.has(object?.type);
+}
+
 function isGlobalHost(node) {
     if (node?.type !== "identifier") return false;
     const name = text(node);
@@ -2310,6 +2389,9 @@ function isGlobalHost(node) {
 // self / process / module.
 function hiddenCallee(callee, depth = 0) {
     let node = callee;
+    // f.charCodeAt() on f = obj[name] uses a value; only a name called itself
+    // (f(), f.call(), f.apply(), f.bind()) is resolved through its assignments.
+    let calledItself = true;
     while (node && depth++ < 50) {
         if (node.type === "parenthesized_expression") { node = (named(node) || [])[0]; continue; }
         if (node.type === "subscript_expression") {
@@ -2324,8 +2406,27 @@ function hiddenCallee(callee, depth = 0) {
             node = object;
             continue;
         }
-        if (node.type === "member_expression") { node = unwrapTypeOnly(field(node, "object")); continue; }
-        if (node.type === "call_expression") { node = unwrapTypeOnly(field(node, "function")); continue; }
+        if (node.type === "member_expression") {
+            if (!["call", "apply", "bind"].includes(text(field(node, "property")))) calledItself = false;
+            node = unwrapTypeOnly(field(node, "object"));
+            continue;
+        }
+        if (node.type === "call_expression") {
+            // Reflect.get(globalThis, name) is globalThis[name].
+            const fn = unwrapTypeOnly(field(node, "function"));
+            if (text(fn).replace(/\s+/g, "") === "Reflect.get" && !isNameShadowed(fn, "Reflect")) {
+                const [target, key] = args(node);
+                const literal = !key ? null : key.type === "template_string" ? constantString(key) : stringLiteral(key);
+                if (key && literal === null && key.type !== "number" &&
+                    (isObfuscatedName(key) || isGlobalHost(unwrapTypeOnly(target)))) return node;
+            }
+            node = fn;
+            continue;
+        }
+        // const f = globalThis["ev" + "al"]; f(s)
+        if (node.type === "identifier" && calledItself && !GLOBAL_HOSTS.has(text(node))) {
+            return resolvedThrough(node, "hidden", value => hiddenCallee(value, depth + 10));
+        }
         return null;
     }
     return null;
@@ -2362,6 +2463,34 @@ function visitCall(node, { facts, routes, imports, calls, signal, spawnBindings,
             calls.dynamic.add(evidence);
             signal("dynamic_import", evidence, node);
         }
+        return;
+    }
+
+    // Reflect.apply(globalThis["ev" + "al"], null, [s]) calls its first argument.
+    const reflectCall = callee && text(callee).replace(/\s+/g, "");
+    if ((reflectCall === "Reflect.apply" || reflectCall === "Reflect.construct") && callArgs[0] && !isNameShadowed(callee, "Reflect")) {
+        if (isFunctionConstructorRef(callArgs[0])) {
+            const evidence = `${reflectCall}(${codeText(callArgs[0])})`;
+            facts.operations.dynamicEval = true;
+            calls.dynamic.add(evidence);
+            signal("dynamic_code", evidence, node);
+            return;
+        }
+        const hiddenTarget = hiddenCallee(unwrapTypeOnly(callArgs[0]));
+        if (hiddenTarget) {
+            const evidence = codeText(hiddenTarget);
+            facts.operations.dynamicReference = true;
+            calls.dynamic.add(evidence);
+            signal("dynamic_reference", evidence, node);
+        }
+    }
+
+    // (() => {}).constructor("code") and const F = (async function () {}).constructor; F("code")
+    if (callee && isFunctionConstructorRef(callee)) {
+        const evidence = raw || "constructor";
+        facts.operations.dynamicEval = true;
+        calls.dynamic.add(evidence);
+        signal("dynamic_code", evidence, node);
         return;
     }
 
@@ -2444,7 +2573,8 @@ function visitCall(node, { facts, routes, imports, calls, signal, spawnBindings,
         signal("outbound_http", `${host}.${property}`, node);
         return;
     }
-    if (!object && (property === "fetch" || property === "axios")) {
+    if ((!object && (property === "fetch" || property === "axios")) ||
+        (object === "navigator" && property === "sendBeacon" && !isNameShadowed(callee, "navigator"))) {
         facts.operations.outboundHttp = true;
         calls.network.add(String(property));
         signal("outbound_http", String(property), node);
@@ -2549,8 +2679,140 @@ function isProcessEnv(node) {
 // process.env.NAME, Object.entries(process.env), an alias
 // (const e = process.env) and spawn(..., { env: process.env }) are not counted.
 const ENV_NAMES_ONLY = /^(Object\.keys|Object\.getOwnPropertyNames|Reflect\.ownKeys)$/;
-const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end)$/;
+const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end|sendBeacon)$|^(WebSocket|EventSource)$/;
 const ENV_SEARCH_NODES = 400;
+const BROWSER_REQUESTS = new Set(["XMLHttpRequest", "WebSocket", "EventSource"]);
+const BROWSER_STORES = new Set(["localStorage", "sessionStorage"]);
+const BROWSER_HOSTS = new Set(["window", "globalThis", "self"]);
+
+// document.cookie, localStorage, sessionStorage (also through window. / globalThis.): every
+// cookie or stored token of the page. localStorage.getItem("k") or document.cookie.match(...) read one.
+function browserStoreOf(node) {
+    if (node.type === "identifier") {
+        return BROWSER_STORES.has(text(node)) && !isNameShadowed(node, text(node)) ? text(node) : null;
+    }
+    if (node.type !== "member_expression" || node.endIndex - node.startIndex > 128) return null;
+    const property = text(field(node, "property"));
+    if (property !== "cookie" && !BROWSER_STORES.has(property)) return null;
+    const object = unwrapExpression(field(node, "object"));
+    if (!object) return null;
+    const host = withoutComments(object).replace(/\s+/g, "");
+    const root = rootIdentifierOf(object);
+    if (!root || isNameShadowed(root, text(root))) return null;
+    if (property === "cookie" && /^((window|globalThis|self)\.)?document$/.test(host)) return "document.cookie";
+    if (BROWSER_STORES.has(property) && BROWSER_HOSTS.has(host)) return property;
+    return null;
+}
+
+// The first whole process.env (or alias), document.cookie / localStorage, or a variable that
+// holds one (carriers) passed on inside `value`; reading one property or the names only is not counted.
+function wholeSecretIn(value, info, nativeBindings) {
+    const stack = [value];
+    let seen = 0;
+    while (stack.length && ++seen <= ENV_SEARCH_NODES) {
+        const current = stack.pop();
+        const isName = current.type === "identifier" || current.type === "shorthand_property_identifier";
+        let kind = null;
+        let what = "process.env";
+        if (isNodeEnv(current, nativeBindings) || (isName && info().aliases.has(text(current)))) kind = "env";
+        else if (isName && info().carriers.has(text(current))) [kind, what] = info().carriers.get(text(current));
+        else if ((what = browserStoreOf(current))) kind = "browser";
+        if (kind) {
+            let outer = current;
+            while (parentOf(outer)?.type === "parenthesized_expression" || TS_WRAPPERS.has(parentOf(outer)?.type)) outer = parentOf(outer);
+            const parent = parentOf(outer);
+            const read = (parent?.type === "member_expression" || parent?.type === "subscript_expression") &&
+                sameNode(field(parent, "object"), outer);
+            // Object.keys(process.env) sends variable names only, not values, unless
+            // the names are mapped back to values or Object/Reflect is a local helper.
+            const call = parent?.type === "arguments" ? parentOf(parent) : null;
+            const fn = call?.type === "call_expression" ? field(call, "function") : null;
+            // Any second mention of env in the sent value (a mapper reading process.env[k],
+            // process['env'], Array.from(..., k => ...)) may turn the names back into values.
+            const namesOnly = fn && parent.namedChildCount === 1 && (text(value).match(/\benv\b/g) || []).length <= 1 &&
+                !info().readsValues &&
+                ENV_NAMES_ONLY.test(text(fn).replace(/\s+/g, "")) &&
+                !isNameShadowed(fn, text(fn).split(".")[0].trim());
+            if (!read && !namesOnly) return { kind, what, node: current };
+            continue;
+        }
+        if (current.type === "function_expression" || current.type === "arrow_function") continue;
+        for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
+    }
+    return null;
+}
+
+function markWholeSecret(found, sink, { facts, signal }) {
+    if (found.kind === "env" && !facts.operations.envDump) {
+        facts.operations.envDump = true;
+        signal("env_dump", `process.env -> ${sink.slice(0, 60)}`, found.node);
+    } else if (found.kind === "browser" && !facts.operations.browserStorageDump) {
+        facts.operations.browserStorageDump = true;
+        signal("browser_storage_dump", `${found.what} -> ${sink.slice(0, 60)}`, found.node);
+    }
+}
+
+function createsElement(value, tag) {
+    const call = unwrapExpression(value);
+    const fn = call?.type === "call_expression" ? unwrapTypeOnly(field(call, "function")) : null;
+    return fn?.type === "member_expression" && text(field(fn, "property")) === "createElement" &&
+        (constantString(args(call)[0]) || "").toLowerCase() === tag;
+}
+
+const isScriptElement = value => createsElement(value, "script");
+
+function isXmlHttpRequest(value) {
+    const created = unwrapExpression(value);
+    return created?.type === "new_expression" && text(field(created, "constructor")) === "XMLHttpRequest";
+}
+
+// s = document.createElement("script"); s.src = url loads code the file does not contain.
+// A same-site path ("/app.js", "./a.js") is the page's own code and is not counted.
+function markScriptSource(element, source, node, { facts, calls, signal }) {
+    if (element?.type !== "identifier" || !source || !resolvedThrough(element, "script", isScriptElement)) return;
+    const url = constantString(source);
+    if (url !== null && /^(\.{0,2}\/)(?!\/)/.test(url)) return;
+    const evidence = `script.src = ${codeText(source).slice(0, 60)}`;
+    facts.operations.dynamicImport = true;
+    calls.dynamic.add(evidence);
+    signal("dynamic_import", evidence, node);
+}
+
+function visitScriptAttribute(node, ctx) {
+    const callee = unwrapTypeOnly(field(node, "function"));
+    if (callee?.type !== "member_expression" || text(field(callee, "property")) !== "setAttribute") return;
+    const [name, value] = args(node);
+    if ((constantString(name) || "").toLowerCase() !== "src") return;
+    markScriptSource(unwrapExpression(field(callee, "object")), value, node, ctx);
+}
+
+// new Image().src = url + document.cookie / location.href = url + JSON.stringify(process.env):
+// setting the address sends the request.
+function visitBrowserAssignment(node, { facts, calls, signal, nativeBindings, envReads }) {
+    if (text(node.children?.[1]) !== "=") return;
+    const left = unwrapTypeOnly(field(node, "left"));
+    const right = field(node, "right");
+    if (left?.type !== "member_expression" || !right) return;
+    const property = text(field(left, "property"));
+    if (property === "src") markScriptSource(unwrapExpression(field(left, "object")), right, node, { facts, calls, signal });
+    // img/script/iframe .src and a <link> .href load at once; location / location.href navigates.
+    const object = unwrapExpression(field(left, "object"));
+    const host = withoutComments(object).replace(/\s+/g, "");
+    const navigates = (property === "location" && /^(window|self|globalThis|document|top|parent)$/.test(host)) ||
+        (property === "href" && (/^((window|self|globalThis|document|top|parent)\.)?location$/.test(host) ||
+            (object?.type === "identifier" && resolvedThrough(object, "link", value => createsElement(value, "link")))));
+    if (property !== "src" && !navigates) return;
+    // No env, cookie or storage anywhere in the file: nothing to carry.
+    envReads.mentions ??= /\benv\b|cookie|Storage/.test(text(rootOf(node)));
+    if (!envReads.mentions) return;
+    const found = wholeSecretIn(right, () => (envReads.value ??= envAliasesOf(rootOf(node), nativeBindings)), nativeBindings);
+    if (!found) return;
+    const sink = `${withoutComments(left).replace(/\s+/g, "").slice(0, 60)} =`;
+    markWholeSecret(found, sink, { facts, signal });
+    facts.operations.outboundHttp = true;
+    calls.network.add(sink);
+    signal("outbound_http", sink, node);
+}
 
 // process.env, globalThis.process.env, or .env of process imported from "process"/"node:process";
 // not the env field of a local object named process.
@@ -2579,6 +2841,14 @@ function isNodeEnv(node, nativeBindings) {
 
 const ENV_READ_SEARCH_NODES = 500000;
 const LITERAL_INDEX = new Set(["string", "number"]);
+const COPY_METHODS = new Set(["push", "unshift", "set", "add", "assign"]);
+
+// e[k], not e["API_TOKEN"] or e[`HOME`]: the key is chosen at run time.
+function variableKey(subscript) {
+    const index = unwrapExpression(field(subscript, "index"));
+    return Boolean(index && !LITERAL_INDEX.has(index.type) &&
+        !(index.type === "template_string" && !named(index)?.some(c => c.type === "template_substitution")));
+}
 
 function rootOf(node) {
     let root = node;
@@ -2614,6 +2884,8 @@ function envAliasesOf(root, nativeBindings) {
     const aliases = new Set();
     const pairs = [];
     const reads = [];
+    // out[k] = process.env[k], out.push(e[k]), Object.assign(out, process.env)
+    const copies = [];
     const isProcess = n => n?.type === "identifier" && (nativeBindings.get(text(n)) === "process" ||
         (PROCESS_OBJECTS.has(text(n)) && !isNameShadowed(n, text(n))));
     const isEnv = n => {
@@ -2642,11 +2914,34 @@ function envAliasesOf(root, nativeBindings) {
                     }
                 }
             }
+        }
+        if (current.type === "assignment_expression" && text(current.children?.[1]) === "=") {
+            const left = unwrapExpression(field(current, "left"));
+            const right = unwrapExpression(field(current, "right"));
+            if (left?.type === "subscript_expression" && right?.type === "subscript_expression") {
+                const target = unwrapExpression(field(left, "object"));
+                if (target?.type === "identifier" && variableKey(right)) copies.push([text(target), field(right, "object")]);
+            }
+        } else if (current.type === "call_expression") {
+            const fn = field(current, "function");
+            const method = fn?.type === "member_expression" ? text(field(fn, "property")) : null;
+            if (method && COPY_METHODS.has(method)) {
+                const target = unwrapExpression(field(fn, "object"));
+                const list = args(current);
+                if (method === "assign") {
+                    const into = unwrapExpression(list[0]);
+                    if (text(target) === "Object" && into?.type === "identifier") {
+                        for (const a of list.slice(1)) copies.push([text(into), a]);
+                    }
+                } else if (target?.type === "identifier") {
+                    for (const a of list) {
+                        const value = unwrapExpression(a);
+                        if (value?.type === "subscript_expression" && variableKey(value)) copies.push([text(target), field(value, "object")]);
+                    }
+                }
+            }
         } else if (current.type === "subscript_expression") {
-            const index = unwrapExpression(field(current, "index"));
-            if (index && !LITERAL_INDEX.has(index.type) &&
-                !(index.type === "template_string" && !named(index)?.some(c => c.type === "template_substitution")) &&
-                !isEnvWrite(current)) {
+            if (variableKey(current) && !isEnvWrite(current)) {
                 reads.push(field(current, "object"));
             }
         }
@@ -2658,46 +2953,56 @@ function envAliasesOf(root, nativeBindings) {
             if (!aliases.has(name) && isEnv(value)) { aliases.add(name); changed = true; }
         }
     }
-    return { aliases, readsValues: reads.some(isEnv) };
+    // Carriers: names holding every value of the environment or the browser store
+    // (const v = Object.values(process.env); later sent as v).
+    const carriers = new Map();
+    const info = { aliases, carriers, readsValues: reads.some(isEnv) };
+    const getInfo = () => info;
+    const candidates = pairs.filter(([, value]) => !FUNCTION_LITERALS.has(value.type) && value.endIndex - value.startIndex < 20000);
+    for (let changed = true, round = 0; changed && round < 16; round++) {
+        changed = false;
+        const names = [...carriers.keys()];
+        for (const [name, value] of candidates) {
+            if (carriers.has(name) || aliases.has(name)) continue;
+            const source = text(value);
+            if (!/\benv\b|cookie|Storage/.test(source) && !names.some(n => source.includes(n)) &&
+                ![...aliases].some(n => source.includes(n))) continue;
+            const found = wholeSecretIn(value, getInfo, nativeBindings);
+            if (found) { carriers.set(name, [found.kind, found.what]); changed = true; }
+        }
+        for (const [name, from] of copies) {
+            if (carriers.has(name) || aliases.has(name)) continue;
+            const node = unwrapExpression(from);
+            const store = node && browserStoreOf(node);
+            const kind = isEnv(from) ? ["env", "process.env"] : store ? ["browser", store]
+                : node?.type === "identifier" ? carriers.get(text(node)) : null;
+            if (kind) { carriers.set(name, kind); changed = true; }
+        }
+    }
+    return info;
+}
+
+// xhr.open(method, url) and window.open(url) send the address; caches.open(name) does not.
+function opensRequest(callee) {
+    if (callee?.type !== "member_expression" || text(field(callee, "property")) !== "open") return false;
+    const object = unwrapExpression(field(callee, "object"));
+    return BROWSER_HOSTS.has(text(object)) ||
+        (object?.type === "identifier" && Boolean(resolvedThrough(object, "xhr", isXmlHttpRequest)));
 }
 
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings, envReads }) {
-    if (facts.operations.envDump || !callee || !args || callee.endIndex - callee.startIndex > 256) return;
-    const name = text(callee).replace(/\s+/g, "");
+    if ((facts.operations.envDump && facts.operations.browserStorageDump) || !callee || !args ||
+        callee.endIndex - callee.startIndex > 256) return;
+    const name = withoutComments(callee).replace(/\s+/g, "");
     const send = node.type === "call_expression" && netMethodOf(unwrapTypeOnly(callee), callTarget(node), netBindings);
-    if (!ENV_SINK.test(name) && !send) return;
-    const envAliases = () => (envReads.value ??= envAliasesOf(rootOf(node), nativeBindings));
-    const stack = [args];
-    let seen = 0;
-    while (stack.length && ++seen <= ENV_SEARCH_NODES) {
-        const current = stack.pop();
-        if (isNodeEnv(current, nativeBindings) ||
-            ((current.type === "identifier" || current.type === "shorthand_property_identifier") &&
-                envAliases().aliases.has(text(current)))) {
-            let outer = current;
-            while (parentOf(outer)?.type === "parenthesized_expression" || TS_WRAPPERS.has(parentOf(outer)?.type)) outer = parentOf(outer);
-            const parent = parentOf(outer);
-            const read = (parent?.type === "member_expression" || parent?.type === "subscript_expression") &&
-                sameNode(field(parent, "object"), outer);
-            // Object.keys(process.env) sends variable names only, not values, unless
-            // the names are mapped back to values or Object/Reflect is a local helper.
-            const call = parent?.type === "arguments" ? parentOf(parent) : null;
-            const fn = call?.type === "call_expression" ? field(call, "function") : null;
-            // Any second mention of env in the sent value (a mapper reading process.env[k],
-            // process['env'], Array.from(..., k => ...)) may turn the names back into values.
-            const namesOnly = fn && parent.namedChildCount === 1 && (text(args).match(/\benv\b/g) || []).length <= 1 &&
-                !envAliases().readsValues &&
-                ENV_NAMES_ONLY.test(text(fn).replace(/\s+/g, "")) &&
-                !isNameShadowed(fn, text(fn).split(".")[0].trim());
-            if (!read && !namesOnly) {
-                facts.operations.envDump = true;
-                signal("env_dump", `process.env -> ${name.slice(0, 60)}`, current);
-                return;
-            }
-            continue;
-        }
-        if (current.type === "function_expression" || current.type === "arrow_function") continue;
-        for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
+    const opens = opensRequest(unwrapTypeOnly(callee));
+    if (!ENV_SINK.test(name) && !send && !opens) return;
+    const found = wholeSecretIn(args, () => (envReads.value ??= envAliasesOf(rootOf(node), nativeBindings)), nativeBindings);
+    if (!found) return;
+    markWholeSecret(found, name, { facts, signal });
+    if (opens && !facts.operations.outboundHttp) {
+        facts.operations.outboundHttp = true;
+        signal("outbound_http", name, node);
     }
 }
 
@@ -3023,11 +3328,19 @@ function visitNativeReference(node, { facts, calls, signal, nativeBindings }) {
 // postinstall that sends every token on the machine away. One secret-like
 // name next to a request is an ordinary API client and stays medium.
 function markEnvExfiltration(operations, signals) {
-    if (!operations.envDump || !operations.outboundHttp) return;
-    operations.envExfiltration = true;
-    const dump = signals.find(s => s.signal === "env_dump");
+    if (!operations.outboundHttp) return;
     const send = signals.find(s => s.signal === "outbound_http");
-    signals.push({ signal: "env_exfiltration", evidence: `${dump.evidence.split(" -> ")[0]} + ${send.evidence}`, line: dump.line });
+    if (operations.envDump) {
+        operations.envExfiltration = true;
+        const dump = signals.find(s => s.signal === "env_dump");
+        signals.push({ signal: "env_exfiltration", evidence: `${dump.evidence.split(" -> ")[0]} + ${send.evidence}`, line: dump.line });
+    }
+    // Every cookie or stored token of the page and a request in one file.
+    if (operations.browserStorageDump) {
+        operations.browserExfiltration = true;
+        const dump = signals.find(s => s.signal === "browser_storage_dump");
+        signals.push({ signal: "browser_exfiltration", evidence: `${dump.evidence.split(" -> ")[0]} + ${send.evidence}`, line: dump.line });
+    }
 }
 
 function dangerousOf(operations) {
@@ -3042,6 +3355,7 @@ function dangerousOf(operations) {
     if (operations.dynamicImport) dangerous.push("dynamic_import");
     if (operations.dynamicReference) dangerous.push("dynamic_reference");
     if (operations.envExfiltration) dangerous.push("env_exfiltration");
+    if (operations.browserExfiltration) dangerous.push("browser_exfiltration");
     return dangerous;
 }
 
@@ -3060,7 +3374,8 @@ function riskOf(facts) {
     const operations = facts?.operations || {};
 
     if (operations.dynamicEval || operations.processSpawn || operations.childProcess ||
-        operations.unsafeDeserialization || operations.nativeCode || operations.envExfiltration) return "critical";
+        operations.unsafeDeserialization || operations.nativeCode || operations.envExfiltration ||
+        operations.browserExfiltration) return "critical";
     if (operations.diskDelete || operations.dynamicImport || operations.dynamicReference) return "high";
     if (operations.diskWrite) return "medium";
     if (operations.outboundHttp || operations.inboundHttp) return "medium";
