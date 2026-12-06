@@ -55,6 +55,10 @@ export interface Operations {
     envDump?: boolean;
     /** Since 0.5.18: envDump and outboundHttp in one file; critical. */
     envExfiltration?: boolean;
+    /** Since 0.5.22: every cookie or stored value of the page passed on (document.cookie, localStorage, sessionStorage). */
+    browserStorageDump?: boolean;
+    /** Since 0.5.22: browserStorageDump and outboundHttp in one file; critical. */
+    browserExfiltration?: boolean;
 }
 
 export interface Facts {
