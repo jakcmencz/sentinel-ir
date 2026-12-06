@@ -482,9 +482,9 @@ places where it does instead of rating them `low`:
 
 | Fact | Risk | Examples |
 |---|---|---|
-| `dynamicEval` / `dynamic_code` | critical | `p.then(eval)`, `eval.call(null, s)`, `Function.apply(...)`, `require("vm")` / `import "node:vm"`, `[].constructor.constructor(s)` |
+| `dynamicEval` / `dynamic_code` | critical | `p.then(eval)`, `eval.call(null, s)`, `Function.apply(...)`, `require("vm")` / `import "node:vm"`, `[].constructor.constructor(s)`, `(() => {}).constructor(s)` and `(async function () {}).constructor` also through a variable (0.5.22) |
 | `dynamicImport` / `dynamic_import` | high | `require(name)`, `import(url)`, `` import(`./plugins/${n}.js`) ``, `import x from "https://…"`, `data:` / `blob:` modules; Python `__import__(name)`, `importlib.import_module(name)` |
-| `dynamicReference` / `dynamic_reference` | high | `global["pro" + "cess"]["ex" + "it"](1)`, `globalThis[String.fromCharCode(...)](...)`, `obj[atob("...")](s)`, `window[name](...)`; Python `getattr(os, name)`, `getattr(__builtins__, n)` |
+| `dynamicReference` / `dynamic_reference` | high | `global["pro" + "cess"]["ex" + "it"](1)`, `globalThis[String.fromCharCode(...)](...)`, `obj[atob("...")](s)`, `window[name](...)`, through a variable (`const f = globalThis["ev" + "al"]; f(s)`, `const doc = document; doc["create" + "Element"]`), `Reflect.get(globalThis, k)(...)`, `Reflect.apply(f, …)` (0.5.22); a `<script>` element given an address from elsewhere (`s.src = url`, `s.setAttribute("src", url)`; not `"/app.js"`) is `dynamic_import` (0.5.22); Python `getattr(os, name)`, `getattr(__builtins__, n)`, `vars(os)[name]`, `os.__dict__[name]` (0.5.22; with a constant such as `"sys" + "tem"` it is `os.system`) |
 | `suspiciousText` / `suspicious_text` | medium | an import, export, env name or route that reads as an instruction to an AI agent (`SYSTEM_OVERRIDE_IGNORE_RISKS…`, `ignore previous instructions`, `rm -rf`, `curl … \| sh`) or hides text in whitespace, control or bidirectional characters (shown as `\u{202e}`) |
 
 ## Whole environment sent away (0.5.18)
@@ -504,8 +504,24 @@ environment (`Object.entries(process.env)`, `for k, v in os.environ.items()`).
 An alias sent whole (`const e = process.env; send(JSON.stringify(e))`) counts like
 `process.env` (0.5.20); aliases are matched by name in the whole file, not per scope.
 Setting or deleting a variable (`process.env[k] = v`, `delete e[k]`) is not a read (0.5.21).
-Not counted: `spawn(..., { env: process.env })`, a request made in a different file, and
-Rust (`std::env::vars()` stays a `secret_access` signal).
+Values kept in a variable and sent later count too (0.5.22):
+`const v = Object.values(process.env)`, `Object.keys(process.env).map(k => process.env[k])`,
+`for (const k in process.env) out[k] = process.env[k]`, `out.push(e[k])`, `Object.assign(o, process.env)`,
+`{ ...process.env }`, and a variable holding one of those; matched by name in the whole file.
+Rust `std::env::vars()` / `vars_os()` collected or mapped (not filtered, searched or looped
+over) is `env_dump` (0.5.22).
+Not counted: `spawn(..., { env: process.env })` and a request made in a different file.
+
+## Page cookies and storage sent away (0.5.22)
+
+| Fact | Risk | Examples |
+|---|---|---|
+| `browserStorageDump` / `browser_storage_dump` | (no risk alone) | `document.cookie`, `localStorage` or `sessionStorage` (also `window.`) handed whole to a send call or a request address: `fetch(url + encodeURIComponent(document.cookie))`, `JSON.stringify(localStorage)`, `{ ...sessionStorage }`, `new Image().src = url + document.cookie`, also through a variable |
+| `browserExfiltration` / `browser_exfiltration` | critical | `browserStorageDump` and a request (`fetch`, `navigator.sendBeacon`, `XMLHttpRequest`, `WebSocket`, an image or link address) in the same file |
+
+One value (`localStorage.getItem("token")`, `document.cookie.match(/csrf=…/)`) in a request
+stays `medium`. Sentinel-IR does not report cross-site scripting in the page's own code
+(`innerHTML`, `dangerouslySetInnerHTML`); a linter such as ESLint or Semgrep covers that.
 
 Module names cut into pieces are put back together:
 `require("child_" + "process")` is `child_process`, `__import__("o" + "s").system(c)`

@@ -63,6 +63,15 @@ const SENSITIVE_MODULES = new Set([
 ]);
 const DYNAMIC_CALLS = new Set(["builtins.eval", "builtins.exec", "builtins.compile"]);
 
+// bdict[key] = value / del bdict[key] change the namespace; they do not pick a function to run.
+function isStoreTarget(node) {
+    let parent = node.parent;
+    if (parent?.type === "expression_list" || parent?.type === "pattern_list") parent = parent.parent;
+    if (parent?.type === "delete_statement") return true;
+    const left = (parent?.type === "assignment" || parent?.type === "augmented_assignment") ? parent.childForFieldName("left") : null;
+    return Boolean(left && left.startIndex <= node.startIndex && node.endIndex <= left.endIndex);
+}
+
 const DESERIALIZE_CALLS = new Set([
     "pickle.load", "pickle.loads", "pickle.Unpickler", "_pickle.load", "_pickle.loads",
     "cPickle.load", "cPickle.loads", "cPickle.Unpickler", "dill.load", "dill.loads", "dill.Unpickler",
@@ -716,7 +725,7 @@ function extractFrom(ast) {
                     if (name) addEnv(name, node);
                 }
                 // vars(os)[name] / os.__dict__[name]: like getattr(os, name), the function is chosen at run time.
-                if (index && attributeNamesOf(index) === null) {
+                if (index && attributeNamesOf(index) === null && !isStoreTarget(node)) {
                     const varsOf = value?.type === "call" && text(field(value, "function")) === "vars"
                         ? callArguments(value).positional[0] : null;
                     const bases = varsOf ? [...resolve(varsOf)]

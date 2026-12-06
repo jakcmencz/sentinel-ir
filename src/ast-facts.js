@@ -2389,6 +2389,9 @@ function isGlobalHost(node) {
 // self / process / module.
 function hiddenCallee(callee, depth = 0) {
     let node = callee;
+    // f.charCodeAt() on f = obj[name] uses a value; only a name called itself
+    // (f(), f.call(), f.apply(), f.bind()) is resolved through its assignments.
+    let calledItself = true;
     while (node && depth++ < 50) {
         if (node.type === "parenthesized_expression") { node = (named(node) || [])[0]; continue; }
         if (node.type === "subscript_expression") {
@@ -2403,7 +2406,11 @@ function hiddenCallee(callee, depth = 0) {
             node = object;
             continue;
         }
-        if (node.type === "member_expression") { node = unwrapTypeOnly(field(node, "object")); continue; }
+        if (node.type === "member_expression") {
+            if (!["call", "apply", "bind"].includes(text(field(node, "property")))) calledItself = false;
+            node = unwrapTypeOnly(field(node, "object"));
+            continue;
+        }
         if (node.type === "call_expression") {
             // Reflect.get(globalThis, name) is globalThis[name].
             const fn = unwrapTypeOnly(field(node, "function"));
@@ -2417,7 +2424,7 @@ function hiddenCallee(callee, depth = 0) {
             continue;
         }
         // const f = globalThis["ev" + "al"]; f(s)
-        if (node.type === "identifier" && !GLOBAL_HOSTS.has(text(node))) {
+        if (node.type === "identifier" && calledItself && !GLOBAL_HOSTS.has(text(node))) {
             return resolvedThrough(node, "hidden", value => hiddenCallee(value, depth + 10));
         }
         return null;
