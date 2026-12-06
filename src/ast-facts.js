@@ -2679,7 +2679,7 @@ function isProcessEnv(node) {
 // process.env.NAME, Object.entries(process.env), an alias
 // (const e = process.env) and spawn(..., { env: process.env }) are not counted.
 const ENV_NAMES_ONLY = /^(Object\.keys|Object\.getOwnPropertyNames|Reflect\.ownKeys)$/;
-const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end|sendBeacon|open)$|^(WebSocket|EventSource)$/;
+const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end|sendBeacon)$|^(WebSocket|EventSource)$/;
 const ENV_SEARCH_NODES = 400;
 const BROWSER_REQUESTS = new Set(["XMLHttpRequest", "WebSocket", "EventSource"]);
 const BROWSER_STORES = new Set(["localStorage", "sessionStorage"]);
@@ -2752,11 +2752,18 @@ function markWholeSecret(found, sink, { facts, signal }) {
     }
 }
 
-function isScriptElement(value) {
+function createsElement(value, tag) {
     const call = unwrapExpression(value);
     const fn = call?.type === "call_expression" ? unwrapTypeOnly(field(call, "function")) : null;
     return fn?.type === "member_expression" && text(field(fn, "property")) === "createElement" &&
-        (constantString(args(call)[0]) || "").toLowerCase() === "script";
+        (constantString(args(call)[0]) || "").toLowerCase() === tag;
+}
+
+const isScriptElement = value => createsElement(value, "script");
+
+function isXmlHttpRequest(value) {
+    const created = unwrapExpression(value);
+    return created?.type === "new_expression" && text(field(created, "constructor")) === "XMLHttpRequest";
 }
 
 // s = document.createElement("script"); s.src = url loads code the file does not contain.
@@ -2788,10 +2795,12 @@ function visitBrowserAssignment(node, { facts, calls, signal, nativeBindings, en
     if (left?.type !== "member_expression" || !right) return;
     const property = text(field(left, "property"));
     if (property === "src") markScriptSource(unwrapExpression(field(left, "object")), right, node, { facts, calls, signal });
-    // img/script/iframe .src loads at once; location / location.href navigates.
-    const host = withoutComments(field(left, "object")).replace(/\s+/g, "");
+    // img/script/iframe .src and a <link> .href load at once; location / location.href navigates.
+    const object = unwrapExpression(field(left, "object"));
+    const host = withoutComments(object).replace(/\s+/g, "");
     const navigates = (property === "location" && /^(window|self|globalThis|document|top|parent)$/.test(host)) ||
-        (property === "href" && /^((window|self|globalThis|document|top|parent)\.)?location$/.test(host));
+        (property === "href" && (/^((window|self|globalThis|document|top|parent)\.)?location$/.test(host) ||
+            (object?.type === "identifier" && resolvedThrough(object, "link", value => createsElement(value, "link")))));
     if (property !== "src" && !navigates) return;
     // No env, cookie or storage anywhere in the file: nothing to carry.
     envReads.mentions ??= /\benv\b|cookie|Storage/.test(text(rootOf(node)));
@@ -2973,14 +2982,28 @@ function envAliasesOf(root, nativeBindings) {
     return info;
 }
 
+// xhr.open(method, url) and window.open(url) send the address; caches.open(name) does not.
+function opensRequest(callee) {
+    if (callee?.type !== "member_expression" || text(field(callee, "property")) !== "open") return false;
+    const object = unwrapExpression(field(callee, "object"));
+    return BROWSER_HOSTS.has(text(object)) ||
+        (object?.type === "identifier" && Boolean(resolvedThrough(object, "xhr", isXmlHttpRequest)));
+}
+
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings, envReads }) {
     if ((facts.operations.envDump && facts.operations.browserStorageDump) || !callee || !args ||
         callee.endIndex - callee.startIndex > 256) return;
     const name = text(callee).replace(/\s+/g, "");
     const send = node.type === "call_expression" && netMethodOf(unwrapTypeOnly(callee), callTarget(node), netBindings);
-    if (!ENV_SINK.test(name) && !send) return;
+    const opens = opensRequest(unwrapTypeOnly(callee));
+    if (!ENV_SINK.test(name) && !send && !opens) return;
     const found = wholeSecretIn(args, () => (envReads.value ??= envAliasesOf(rootOf(node), nativeBindings)), nativeBindings);
-    if (found) markWholeSecret(found, name, { facts, signal });
+    if (!found) return;
+    markWholeSecret(found, name, { facts, signal });
+    if (opens && !facts.operations.outboundHttp) {
+        facts.operations.outboundHttp = true;
+        signal("outbound_http", name, node);
+    }
 }
 
 function visitMember(node, { facts, env, signal }) {
