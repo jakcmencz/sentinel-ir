@@ -424,17 +424,22 @@ function createResolver(root) {
                 break;
             }
             case "subscript": {
-                const name = stringLiteral(field(node, "subscript"));
-                if (!name) break;
+                const index = field(node, "subscript");
+                const literal = stringLiteral(index);
+                // os.__dict__["sys" + "tem"] and n = "system"; vars(os)[n] name os.system too.
+                const names = literal ? [literal] : index ? attributeNames(index) : null;
+                if (!names) break;
                 const value = field(node, "value");
                 // vars(ctypes)["CDLL"] / ctypes.__dict__["CDLL"] is ctypes.CDLL.
                 const varsOf = value?.type === "call" && text(field(value, "function")) === "vars" && !lookup("vars", value)
                     ? callArguments(value).positional[0] : null;
-                for (const base of varsOf ? resolve(varsOf, depth + 1) : []) out.add(canonical(`${base}.${name}`));
-                for (const q of resolve(value, depth + 1)) {
-                    if (q.endsWith(".__dict__")) out.add(canonical(`${q.slice(0, -".__dict__".length)}.${name}`));
-                    else if (NATIVE_SUBSCRIPT.test(q)) out.add(`${q}.${name}`);
-                    else if (q === "sys.modules") out.add(canonical(name));
+                for (const name of names) {
+                    for (const base of varsOf ? resolve(varsOf, depth + 1) : []) out.add(canonical(`${base}.${name}`));
+                    for (const q of resolve(value, depth + 1)) {
+                        if (q.endsWith(".__dict__")) out.add(canonical(`${q.slice(0, -".__dict__".length)}.${name}`));
+                        else if (literal && NATIVE_SUBSCRIPT.test(q)) out.add(`${q}.${name}`);
+                        else if (literal && q === "sys.modules") out.add(canonical(name));
+                    }
                 }
                 break;
             }
@@ -709,6 +714,19 @@ function extractFrom(ast) {
                 if ([...resolve(value)].includes("os.environ")) {
                     const name = stringLiteral(field(node, "subscript"));
                     if (name) addEnv(name, node);
+                }
+                // vars(os)[name] / os.__dict__[name]: like getattr(os, name), the function is chosen at run time.
+                if (index && attributeNamesOf(index) === null) {
+                    const varsOf = value?.type === "call" && text(field(value, "function")) === "vars"
+                        ? callArguments(value).positional[0] : null;
+                    const bases = varsOf ? [...resolve(varsOf)]
+                        : [...resolve(value)].filter(q => q.endsWith(".__dict__")).map(q => q.slice(0, -".__dict__".length));
+                    if ((varsOf && text(varsOf) === "__builtins__") || bases.some(base => SENSITIVE_MODULES.has(base))) {
+                        const evidence = `${codeText(value)}[${codeText(index).slice(0, 40)}]`;
+                        ops.dynamicReference = true;
+                        calls.dynamic.add(evidence);
+                        signal("dynamic_reference", evidence, node);
+                    }
                 }
                 break;
             }

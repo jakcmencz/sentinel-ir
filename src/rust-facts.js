@@ -113,6 +113,7 @@ const ENV_CALLS = new Set([
     "dotenvy::var", "dotenvy::var_os", "dotenv::var", "dotenv::var_os"
 ]);
 const ENV_ALL_CALLS = new Set(["std::env::vars", "std::env::vars_os"]);
+const ENV_NARROWING = new Set(["filter", "filter_map", "find", "find_map", "any", "all", "position", "take_while", "skip_while", "take", "nth", "next", "last", "count", "for_each", "map_while"]);
 const DOTENV_FILE_CALLS = new Set(["dotenvy", "dotenv"].flatMap(crate => [
     "dotenv", "dotenv_override", "from_path", "from_path_override", "from_filename", "from_filename_override",
     "from_path_iter", "from_filename_iter", "dotenv_iter"
@@ -426,6 +427,22 @@ function extractFrom(ast, options) {
         signal("native_code", evidence, node);
     };
 
+    // std::env::vars().collect() / .map(...).collect() keeps every variable; a filter, a find
+    // or a `for` loop over it (which may pick a few) is not counted as the whole environment.
+    const narrowsEnv = (node) => {
+        let current = node;
+        for (let i = 0; i < 32; i++) {
+            const parent = current.parent;
+            const grand = parent?.parent;
+            if (!parent || parent.type !== "field_expression" || !grand || grand.type !== "call_expression") break;
+            if (ENV_NARROWING.has(text(field(parent, "field")))) return true;
+            current = grand;
+        }
+        let outer = current.parent;
+        while (outer && (outer.type === "reference_expression" || outer.type === "parenthesized_expression")) outer = outer.parent;
+        return outer?.type === "for_expression";
+    };
+
     const openOptions = (q, node) => {
         const methods = [];
         let current = node;
@@ -519,7 +536,13 @@ function extractFrom(ast, options) {
             const name = args ? stringLiteral(args) : null;
             if (name) addEnv(name, `${q}("${name}")`, call);
         }
-        if (ENV_ALL_CALLS.has(q)) signal("secret_access", `${q}()`, call);
+        if (ENV_ALL_CALLS.has(q)) {
+            signal("secret_access", `${q}()`, call);
+            if (!ops.envDump && !narrowsEnv(call)) {
+                ops.envDump = true;
+                signal("env_dump", `${q}() -> ${q.split("::").pop()}`, call);
+            }
+        }
         if (DOTENV_FILE_CALLS.has(q)) {
             ops.diskRead = true;
             calls.filesystem.add(q);
