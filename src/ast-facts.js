@@ -2993,7 +2993,7 @@ function opensRequest(callee) {
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings, envReads }) {
     if ((facts.operations.envDump && facts.operations.browserStorageDump) || !callee || !args ||
         callee.endIndex - callee.startIndex > 256) return;
-    const name = text(callee).replace(/\s+/g, "");
+    const name = withoutComments(callee).replace(/\s+/g, "");
     const send = node.type === "call_expression" && netMethodOf(unwrapTypeOnly(callee), callTarget(node), netBindings);
     const opens = opensRequest(unwrapTypeOnly(callee));
     if (!ENV_SINK.test(name) && !send && !opens) return;
