@@ -491,6 +491,8 @@ function nameMatches(value, name) {
 // collected once per analysis; looking up every name with a fresh walk made a
 // large file cost references x scope size.
 let bindingCache = null;
+// Name -> values assigned to it anywhere in the file (const f = v; f = v), not scope-checked.
+let declCache = null;
 let parentCache = null;
 
 // tree-sitter finds a node's parent by walking down from the root, so asking
@@ -1685,14 +1687,15 @@ function extract(content, language = "javascript") {
 }
 
 function extractFrom(ast) {
-    const outer = [bindingCache, parentCache, pathCache];
+    const outer = [bindingCache, parentCache, pathCache, declCache];
     bindingCache = new Map();
     parentCache = new Map();
     pathCache = new Map();
+    declCache = null;
     try {
         return extractFromTree(ast);
     } finally {
-        [bindingCache, parentCache, pathCache] = outer;
+        [bindingCache, parentCache, pathCache, declCache] = outer;
     }
 }
 
@@ -2298,6 +2301,50 @@ function visitModuleSource(source, how, node, { facts, calls, signal }) {
     }
 }
 
+const DECL_SEARCH_NODES = 500000;
+function assignedValues(identifier) {
+    if (!declCache) {
+        declCache = new Map();
+        const stack = [rootOf(identifier)];
+        let seen = 0;
+        while (stack.length && ++seen <= DECL_SEARCH_NODES) {
+            const current = stack.pop();
+            const declarator = current.type === "variable_declarator";
+            if (declarator || (current.type === "assignment_expression" && text(current.children?.[1]) === "=")) {
+                const left = unwrapTypeOnly(field(current, declarator ? "name" : "left"));
+                const right = field(current, declarator ? "value" : "right");
+                if (left?.type === "identifier" && right) {
+                    const name = text(left);
+                    if (!declCache.has(name)) declCache.set(name, []);
+                    declCache.get(name).push(right);
+                }
+            }
+            for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
+        }
+    }
+    return declCache.get(text(identifier)) || [];
+}
+
+const FUNCTION_LITERALS = new Set(["arrow_function", "function_expression", "function", "generator_function", "generator_function_expression"]);
+
+// The Function constructor reached without naming it: (() => {}).constructor,
+// (async function () {}).constructor, Object.getPrototypeOf(function* () {}).constructor, or a name bound to one.
+function isFunctionConstructorRef(node, depth = 0) {
+    const current = unwrapExpression(node);
+    if (!current || depth > 40) return false;
+    if (current.type === "identifier") {
+        return assignedValues(current).some(value => isFunctionConstructorRef(value, depth + 10));
+    }
+    const property = current.type === "member_expression" ? text(field(current, "property"))
+        : current.type === "subscript_expression" ? constantString(field(current, "index")) : null;
+    if (property !== "constructor") return false;
+    let object = unwrapExpression(field(current, "object"));
+    if (object?.type === "call_expression" && text(field(object, "function")).replace(/\s+/g, "") === "Object.getPrototypeOf") {
+        object = unwrapExpression(args(object)[0]);
+    }
+    return FUNCTION_LITERALS.has(object?.type);
+}
+
 function isGlobalHost(node) {
     if (node?.type !== "identifier") return false;
     const name = text(node);
@@ -2325,7 +2372,26 @@ function hiddenCallee(callee, depth = 0) {
             continue;
         }
         if (node.type === "member_expression") { node = unwrapTypeOnly(field(node, "object")); continue; }
-        if (node.type === "call_expression") { node = unwrapTypeOnly(field(node, "function")); continue; }
+        if (node.type === "call_expression") {
+            // Reflect.get(globalThis, name) is globalThis[name].
+            const fn = unwrapTypeOnly(field(node, "function"));
+            if (text(fn).replace(/\s+/g, "") === "Reflect.get" && !isNameShadowed(fn, "Reflect")) {
+                const [target, key] = args(node);
+                const literal = !key ? null : key.type === "template_string" ? constantString(key) : stringLiteral(key);
+                if (key && literal === null && key.type !== "number" &&
+                    (isObfuscatedName(key) || isGlobalHost(unwrapTypeOnly(target)))) return node;
+            }
+            node = fn;
+            continue;
+        }
+        // const f = globalThis["ev" + "al"]; f(s)
+        if (node.type === "identifier" && !GLOBAL_HOSTS.has(text(node))) {
+            for (const value of assignedValues(node)) {
+                const hidden = hiddenCallee(value, depth + 10);
+                if (hidden) return hidden;
+            }
+            return null;
+        }
         return null;
     }
     return null;
@@ -2362,6 +2428,34 @@ function visitCall(node, { facts, routes, imports, calls, signal, spawnBindings,
             calls.dynamic.add(evidence);
             signal("dynamic_import", evidence, node);
         }
+        return;
+    }
+
+    // Reflect.apply(globalThis["ev" + "al"], null, [s]) calls its first argument.
+    const reflectCall = callee && text(callee).replace(/\s+/g, "");
+    if ((reflectCall === "Reflect.apply" || reflectCall === "Reflect.construct") && callArgs[0] && !isNameShadowed(callee, "Reflect")) {
+        if (isFunctionConstructorRef(callArgs[0])) {
+            const evidence = `${reflectCall}(${codeText(callArgs[0])})`;
+            facts.operations.dynamicEval = true;
+            calls.dynamic.add(evidence);
+            signal("dynamic_code", evidence, node);
+            return;
+        }
+        const hiddenTarget = hiddenCallee(unwrapTypeOnly(callArgs[0]));
+        if (hiddenTarget) {
+            const evidence = codeText(hiddenTarget);
+            facts.operations.dynamicReference = true;
+            calls.dynamic.add(evidence);
+            signal("dynamic_reference", evidence, node);
+        }
+    }
+
+    // (() => {}).constructor("code") and const F = (async function () {}).constructor; F("code")
+    if (callee && isFunctionConstructorRef(callee)) {
+        const evidence = raw || "constructor";
+        facts.operations.dynamicEval = true;
+        calls.dynamic.add(evidence);
+        signal("dynamic_code", evidence, node);
         return;
     }
 
