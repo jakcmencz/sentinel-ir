@@ -3160,6 +3160,12 @@ function visitExport(node, { exportsFound }) {
     }
 }
 
+function isPlainStringLiteral(node) {
+    const value = unwrapExpression(node);
+    return value?.type === "string" ||
+        (value?.type === "template_string" && !named(value).some(child => child.type === "template_substitution"));
+}
+
 function visitComparison(node, { facts, signal }) {
     const operator = field(node, "operator");
     const operatorText = operator ? text(operator) : (text(node).match(/[!=]==?/) || [])[0];
@@ -3167,7 +3173,8 @@ function visitComparison(node, { facts, signal }) {
 
     const left = field(node, "left");
     const right = field(node, "right");
-    const sides = [text(left), text(right)];
+    // A quoted value is not a secret name: input.type === "password" compares a field type.
+    const sides = [left, right].filter(side => !isPlainStringLiteral(side)).map(text);
 
     if (sides.some(side => SECRETISH.test(side))) {
         facts.operations.secretComparison = true;

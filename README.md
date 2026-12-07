@@ -225,7 +225,7 @@ import from another module) is not mistaken for the builtin.
 | `diskDelete` (high) | `os.remove / unlink / rmdir`, `shutil.rmtree`, `Path(...).unlink() / rmdir()` |
 | `diskWrite` | `open(..., "w" / "a" / "x" / "+")` or a non-literal mode, `shutil.copy / move`, `os.rename / mkdir`, `Path(...).write_text()` … |
 | `env` | `os.environ["X"]`, `os.environ.get("X")`, `os.getenv("X")` |
-| `cryptoUse`, `secretComparison` | `hashlib`, `hmac`, `secrets`, `crypt`, `cryptography`, `bcrypt`, `jwt` …; `==` / `!=` on a secret-looking name |
+| `cryptoUse`, `secretComparison` | `hashlib`, `hmac`, `secrets`, `crypt`, `cryptography`, `bcrypt`, `jwt` …; `==` / `!=` on a secret-looking name (not a quoted value such as `kind == "password"`, 0.5.24) |
 | `exports` | `__all__` when it is a literal list, otherwise public top-level `def` and `class` |
 
 `unsafeDeserialization` is new in 0.3.0. It is part of `facts.operations`
@@ -283,7 +283,7 @@ declarations (including `as` aliases, `{...}` lists, `self` and `*` globs) and
 | `outboundHttp` | `reqwest`, `ureq`, `surf`, `isahc`, `attohttpc`, `hyper` / `hyper_util` clients, `curl`, `awc`, `tungstenite`, `std::net` / `tokio::net` / `async_std::net` `TcpStream::connect`, `UdpSocket::bind` |
 | `inboundHttp` and `routes` | `TcpListener::bind`, `UnixListener::bind`, `axum::serve`, `actix_web::HttpServer::new`, `hyper::Server`, `warp::serve`, `tiny_http`, `rocket::build`, `tide`, `poem`, `salvo`; routes from axum `.route("/p", get(h).post(h))`, actix `.route("/p", web::get())` and actix / rocket / ntex attributes `#[get("/p")]` |
 | `env` | `std::env::var / var_os / set_var / remove_var` and `dotenvy` / `dotenv` `var` with a literal name, `env!`, `option_env!`; secret-like names are a `secret_access` signal, and so are `std::env::vars()` / `vars_os()` (every variable) and `dotenvy` / `dotenv` loading a `.env` file (also `diskRead`) |
-| `cryptoUse` / `secretComparison` | calls into `sha1`, `sha2`, `sha3`, `md5`, `hmac`, `ring`, `openssl`, `aes(-gcm)`, `chacha20poly1305`, `rsa`, `ed25519-dalek`, `argon2`, `bcrypt`, `jsonwebtoken`, `blake2/3` and others; `==` / `!=` on a secret-like name; `subtle::ConstantTimeEq::ct_eq`, `constant_time_eq`, `ring::constant_time`, `openssl::memcmp::eq` |
+| `cryptoUse` / `secretComparison` | calls into `sha1`, `sha2`, `sha3`, `md5`, `hmac`, `ring`, `openssl`, `aes(-gcm)`, `chacha20poly1305`, `rsa`, `ed25519-dalek`, `argon2`, `bcrypt`, `jsonwebtoken`, `blake2/3` and others; `==` / `!=` on a secret-like name (not a quoted value such as `"token_tree"`, 0.5.24); `subtle::ConstantTimeEq::ct_eq`, `constant_time_eq`, `ring::constant_time`, `openssl::memcmp::eq` |
 
 Rust also has code that runs while it is being compiled, which is a common way
 to attack through a dependency: a `target` named `build.rs` adds a
