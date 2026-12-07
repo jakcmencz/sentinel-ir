@@ -2827,7 +2827,7 @@ function visitBrowserAssignment(node, { facts, calls, signal, nativeBindings, en
     const loads = property === "src" && !isPlainObject(object);
     const navigates = bareLocation ||
         (property === "location" && /^(window|self|globalThis|document|top|parent)$/.test(host)) ||
-        (property === "href" && (LOCATION.test(host) ||
+        (property === "href" && ((LOCATION.test(host) && !isLocalNonLocation(object)) ||
             (object?.type === "identifier" && resolvedThrough(object, "link", value => createsElement(value, "link")))));
     if (!loads && !navigates) return;
     // No env, cookie or storage anywhere in the file: nothing to carry.
@@ -3010,6 +3010,37 @@ function envAliasesOf(root, nativeBindings) {
     return info;
 }
 
+const STRING_RESULTS = new Set(["toString", "trim", "slice", "substring", "toLowerCase", "toUpperCase", "join", "replace", "replaceAll", "padStart", "padEnd"]);
+
+// A value that is surely not the page's location object: text, a number or a new object.
+function isNotLocationValue(value) {
+    const v = unwrapExpression(value);
+    if (!v) return false;
+    if (["string", "template_string", "number", "object", "array", "binary_expression"].includes(v.type)) return true;
+    if (v.type !== "call_expression") return false;
+    const callee = unwrapTypeOnly(field(v, "function"));
+    if (callee?.type === "identifier") return text(callee) === "String";
+    return callee?.type === "member_expression" &&
+        (text(callee) === "JSON.stringify" || STRING_RESULTS.has(text(field(callee, "property"))));
+}
+
+// const location = String(x); location.replace(document.cookie, "") edits text, not the address.
+// An alias (const location = window.location), a parameter or any unknown value still navigates.
+function isLocalNonLocation(ref) {
+    if (ref?.type !== "identifier" || text(ref) !== "location" || !isNameShadowed(ref, "location")) return false;
+    if (isParameterOfEnclosingFunction(ref, "location")) return false;
+    const values = assignedValues(ref);
+    return values.length > 0 && values.every(isNotLocationValue);
+}
+
+function isParameterOfEnclosingFunction(ref, name) {
+    for (let current = parentOf(ref), depth = 0; current && depth < 200; current = parentOf(current), depth++) {
+        if (!FUNCTION_SCOPE_TYPES.has(current.type)) continue;
+        if (bindingPatternHasName(field(current, "parameters") || field(current, "parameter"), name)) return true;
+    }
+    return false;
+}
+
 // xhr.open(method, url), window.open(url) and location.assign/replace(url) send the address;
 // caches.open(name) does not.
 function opensRequest(callee) {
@@ -3017,7 +3048,7 @@ function opensRequest(callee) {
     const method = text(field(callee, "property"));
     const object = unwrapExpression(field(callee, "object"));
     if (method === "assign" || method === "replace")
-        return LOCATION.test(withoutComments(object).replace(/\s+/g, ""));
+        return LOCATION.test(withoutComments(object).replace(/\s+/g, "")) && !isLocalNonLocation(object);
     if (method !== "open") return false;
     return BROWSER_HOSTS.has(text(object)) ||
         (object?.type === "identifier" && Boolean(resolvedThrough(object, "xhr", isXmlHttpRequest)));
@@ -3034,11 +3065,7 @@ function isPlainObject(ref) {
         plainCache.set(name, values.length > 0 && values.every(v => unwrapExpression(v)?.type === "object"));
     }
     if (!plainCache.get(name)) return false;
-    for (let current = parentOf(ref), depth = 0; current && depth < 200; current = parentOf(current), depth++) {
-        if (!FUNCTION_SCOPE_TYPES.has(current.type)) continue;
-        if (bindingPatternHasName(field(current, "parameters") || field(current, "parameter"), name)) return false;
-    }
-    return true;
+    return !isParameterOfEnclosingFunction(ref, name);
 }
 
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings, envReads }) {
