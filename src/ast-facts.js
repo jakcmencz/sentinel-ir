@@ -2827,7 +2827,7 @@ function visitBrowserAssignment(node, { facts, calls, signal, nativeBindings, en
     const loads = property === "src" && !isPlainObject(object);
     const navigates = bareLocation ||
         (property === "location" && /^(window|self|globalThis|document|top|parent)$/.test(host)) ||
-        (property === "href" && (LOCATION.test(host) ||
+        (property === "href" && ((LOCATION.test(host) && !isLocalNonLocation(object)) ||
             (object?.type === "identifier" && resolvedThrough(object, "link", value => createsElement(value, "link")))));
     if (!loads && !navigates) return;
     // No env, cookie or storage anywhere in the file: nothing to carry.
@@ -3010,6 +3010,61 @@ function envAliasesOf(root, nativeBindings) {
     return info;
 }
 
+const LOGICAL_OPERATORS = new Set(["||", "&&", "??"]);
+
+// A value that is surely not the page's location object: text, a number, a new object,
+// arithmetic or concatenation, or String(x) while nothing in the file sets String.
+function isNotLocationValue(value) {
+    const v = unwrapExpression(value);
+    if (!v) return false;
+    if (["string", "template_string", "number", "object", "array"].includes(v.type)) return true;
+    if (v.type === "binary_expression") return !LOGICAL_OPERATORS.has(text(field(v, "operator")));
+    if (v.type !== "call_expression") return false;
+    const callee = unwrapTypeOnly(field(v, "function"));
+    return callee?.type === "identifier" && text(callee) === "String" &&
+        !isNameShadowed(callee, "String") && !/\bString\s*=(?!=)/.test(text(rootOf(callee)));
+}
+
+// The value of the nearest binding of name when that binding is a single const declarator.
+// A const cannot be reassigned, so its initializer is the only value it ever holds.
+function nearestConstValue(ref, name) {
+    for (let current = parentOf(ref); current; current = parentOf(current)) {
+        if (FUNCTION_SCOPE_TYPES.has(current.type) && functionScopeHasBinding(current, name)) return null;
+        if (LEXICAL_SCOPE_TYPES.has(current.type) && lexicalScopeHasBinding(current, name)) return constDeclaredIn(current, name);
+        if (current.type === "program" && varScopeHasBinding(current, name)) return null;
+    }
+    return null;
+}
+
+function constDeclaredIn(scope, name) {
+    const found = [];
+    const stack = [scope];
+    while (stack.length) {
+        for (const child of named(stack.pop()) || []) {
+            if (FUNCTION_SCOPE_TYPES.has(child.type) || LEXICAL_SCOPE_TYPES.has(child.type)) continue;
+            if (child.type === "lexical_declaration") {
+                for (const declarator of named(child).filter(d => d.type === "variable_declarator"))
+                    if (lexicalDeclarationHasName(declarator, name)) found.push([child, declarator]);
+                continue;
+            }
+            stack.push(child);
+        }
+    }
+    if (found.length !== 1) return null;
+    const [declaration, declarator] = found[0];
+    const target = unwrapTypeOnly(field(declarator, "name"));
+    if (text(declaration.children?.[0]) !== "const" || target?.type !== "identifier") return null;
+    return field(declarator, "value");
+}
+
+// const location = String(x); location.replace(document.cookie, "") edits text, not the address.
+// An alias (const location = window.location), a let, a parameter or any unknown value still navigates.
+function isLocalNonLocation(ref) {
+    if (ref?.type !== "identifier" || text(ref) !== "location") return false;
+    const value = nearestConstValue(ref, "location");
+    return Boolean(value) && isNotLocationValue(value);
+}
+
 // xhr.open(method, url), window.open(url) and location.assign/replace(url) send the address;
 // caches.open(name) does not.
 function opensRequest(callee) {
@@ -3017,7 +3072,7 @@ function opensRequest(callee) {
     const method = text(field(callee, "property"));
     const object = unwrapExpression(field(callee, "object"));
     if (method === "assign" || method === "replace")
-        return LOCATION.test(withoutComments(object).replace(/\s+/g, ""));
+        return LOCATION.test(withoutComments(object).replace(/\s+/g, "")) && !isLocalNonLocation(object);
     if (method !== "open") return false;
     return BROWSER_HOSTS.has(text(object)) ||
         (object?.type === "identifier" && Boolean(resolvedThrough(object, "xhr", isXmlHttpRequest)));
