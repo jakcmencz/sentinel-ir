@@ -743,9 +743,11 @@ function extractFrom(ast) {
                 const operators = node.children.filter(c => !c.isNamed).map(c => c.type);
                 if (!operators.some(op => op === "==" || op === "!=")) break;
                 // A quoted value is not a secret name: kind == "password" compares a field type.
-                const sides = named(node)
-                    .filter(side => side.type !== "string" && side.type !== "concatenated_string")
-                    .map(text);
+                // An f-string with {token} still names one.
+                const plainString = side => side.type === "string"
+                    ? !named(side).some(child => child.type === "interpolation")
+                    : side.type === "concatenated_string" && named(side).every(plainString);
+                const sides = named(node).filter(side => !plainString(side)).map(text);
                 if (sides.some(side => SECRETISH.test(side))) {
                     ops.secretComparison = true;
                     signal("secret_comparison", codeText(node).slice(0, 80), node);
