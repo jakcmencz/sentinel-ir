@@ -742,7 +742,10 @@ function extractFrom(ast) {
             case "comparison_operator": {
                 const operators = node.children.filter(c => !c.isNamed).map(c => c.type);
                 if (!operators.some(op => op === "==" || op === "!=")) break;
-                const sides = named(node).map(text);
+                // A quoted value is not a secret name: kind == "password" compares a field type.
+                const sides = named(node)
+                    .filter(side => side.type !== "string" && side.type !== "concatenated_string")
+                    .map(text);
                 if (sides.some(side => SECRETISH.test(side))) {
                     ops.secretComparison = true;
                     signal("secret_comparison", codeText(node).slice(0, 80), node);

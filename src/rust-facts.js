@@ -736,7 +736,10 @@ function extractFrom(ast, options) {
             case "binary_expression": {
                 const operator = text(field(node, "operator"));
                 if (operator !== "==" && operator !== "!=") break;
-                const sides = [field(node, "left"), field(node, "right")].map(text);
+                // A quoted value is not a secret name: kind == "token_tree" compares a node type.
+                const sides = [field(node, "left"), field(node, "right")]
+                    .filter(side => !["string_literal", "raw_string_literal", "char_literal"].includes(side?.type))
+                    .map(text);
                 if (sides.some(side => SECRETISH.test(side))) {
                     ops.secretComparison = true;
                     signal("secret_comparison", codeText(node).slice(0, 80), node);
