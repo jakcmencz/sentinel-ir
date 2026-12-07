@@ -517,7 +517,7 @@ Not counted: `spawn(..., { env: process.env })` and a request made in a differen
 | Fact | Risk | Examples |
 |---|---|---|
 | `browserStorageDump` / `browser_storage_dump` | (no risk alone) | `document.cookie`, `localStorage` or `sessionStorage` (also `window.`) handed whole to a send call or a request address: `fetch(url + encodeURIComponent(document.cookie))`, `JSON.stringify(localStorage)`, `{ ...sessionStorage }`, `new Image().src = url + document.cookie`, also through a variable |
-| `browserExfiltration` / `browser_exfiltration` | critical | `browserStorageDump` and a request (`fetch`, `navigator.sendBeacon`, `XMLHttpRequest`, `WebSocket`, `EventSource`, an element `src`, a `<link>` `href`, `location` / `location.href`, `window.open`) in the same file |
+| `browserExfiltration` / `browser_exfiltration` | critical | `browserStorageDump` and a request (`fetch`, `navigator.sendBeacon`, `XMLHttpRequest`, `WebSocket`, `EventSource`, also through `window.` / `self.` / `globalThis.`; an element `src`, a `<link>` `href`, `location` / `location.href` / `location.assign`, `window.open`) in the same file; `src` of a plain object (`const o = {}`) is not a request (0.5.23) |
 
 One value (`localStorage.getItem("token")`, `document.cookie.match(/csrf=…/)`) in a request
 stays `medium`. Sentinel-IR does not report cross-site scripting in the page's own code

@@ -495,6 +495,7 @@ let bindingCache = null;
 let declCache = null;
 // Per name: what hiddenCallee / isFunctionConstructorRef found through its assigned values.
 let resolvedCache = null;
+let plainCache = null;
 let parentCache = null;
 
 // tree-sitter finds a node's parent by walking down from the root, so asking
@@ -1697,6 +1698,7 @@ function extractFrom(ast) {
     pathCache = new Map();
     declCache = null;
     resolvedCache = null;
+    plainCache = null;
     try {
         return extractFromTree(ast);
     } finally {
@@ -1744,11 +1746,12 @@ function extractFromTree(ast) {
             case "new_expression": {
                 visitEnvSink(node, field(node, "constructor"), field(node, "arguments"), { facts, signal, netBindings, nativeBindings, envReads });
                 const constructor = field(node, "constructor");
-                // Browser requests: new XMLHttpRequest(), new WebSocket(url), new EventSource(url)
-                if (constructor?.type === "identifier" && BROWSER_REQUESTS.has(text(constructor)) && !isNameShadowed(constructor, text(constructor))) {
+                // Browser requests: new XMLHttpRequest(), new WebSocket(url), new window.EventSource(url)
+                const request = browserRequestName(constructor);
+                if (request) {
                     facts.operations.outboundHttp = true;
-                    calls.network.add(text(constructor));
-                    signal("outbound_http", text(constructor), node);
+                    calls.network.add(request);
+                    signal("outbound_http", request, node);
                 }
                 if (constructor && isFunctionConstructorRef(constructor)) {
                     facts.operations.dynamicEval = true;
@@ -2573,8 +2576,13 @@ function visitCall(node, { facts, routes, imports, calls, signal, spawnBindings,
         signal("outbound_http", `${host}.${property}`, node);
         return;
     }
+    // fetch(...), window.fetch(...), navigator.sendBeacon(...), window.navigator.sendBeacon(...)
+    const browserHost = /^(window|self|globalThis)$/.test(String(object).split(".")[0]) &&
+        !isNameShadowed(callee, String(object).split(".")[0]);
     if ((!object && (property === "fetch" || property === "axios")) ||
-        (object === "navigator" && property === "sendBeacon" && !isNameShadowed(callee, "navigator"))) {
+        (property === "fetch" && /^(window|self|globalThis)$/.test(object) && browserHost) ||
+        (property === "sendBeacon" && ((object === "navigator" && !isNameShadowed(callee, "navigator")) ||
+            (/^(window|self|globalThis)\.navigator$/.test(object) && browserHost)))) {
         facts.operations.outboundHttp = true;
         calls.network.add(String(property));
         signal("outbound_http", String(property), node);
@@ -2679,7 +2687,7 @@ function isProcessEnv(node) {
 // process.env.NAME, Object.entries(process.env), an alias
 // (const e = process.env) and spawn(..., { env: process.env }) are not counted.
 const ENV_NAMES_ONLY = /^(Object\.keys|Object\.getOwnPropertyNames|Reflect\.ownKeys)$/;
-const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end|sendBeacon)$|^(WebSocket|EventSource)$/;
+const ENV_SINK = /^(JSON\.stringify|util\.inspect|inspect|querystring\.stringify|qs\.stringify|URLSearchParams|String|Buffer\.from|fetch|axios|got|needle|superagent)$|^(axios|got|needle|superagent)\.\w+$|\.(post|put|patch|send|write|end|sendBeacon)$|^(WebSocket|EventSource)$|^(window|self|globalThis)\.fetch$/;
 const ENV_SEARCH_NODES = 400;
 const BROWSER_REQUESTS = new Set(["XMLHttpRequest", "WebSocket", "EventSource"]);
 const BROWSER_STORES = new Set(["localStorage", "sessionStorage"]);
@@ -2761,10 +2769,24 @@ function createsElement(value, tag) {
 
 const isScriptElement = value => createsElement(value, "script");
 
+// XMLHttpRequest, WebSocket, EventSource, also as window. / self. / globalThis.; not a local class of that name.
+function browserRequestName(constructor) {
+    const ref = unwrapExpression(constructor);
+    if (ref?.type === "identifier")
+        return BROWSER_REQUESTS.has(text(ref)) && !isNameShadowed(ref, text(ref)) ? text(ref) : null;
+    if (ref?.type !== "member_expression") return null;
+    const host = unwrapExpression(field(ref, "object"));
+    const name = text(field(ref, "property"));
+    return host?.type === "identifier" && BROWSER_HOSTS.has(text(host)) && !isNameShadowed(host, text(host)) &&
+        BROWSER_REQUESTS.has(name) ? name : null;
+}
+
 function isXmlHttpRequest(value) {
     const created = unwrapExpression(value);
-    return created?.type === "new_expression" && text(field(created, "constructor")) === "XMLHttpRequest";
+    return created?.type === "new_expression" && browserRequestName(field(created, "constructor")) === "XMLHttpRequest";
 }
+
+const LOCATION = /^((window|self|globalThis|document|top|parent)\.)?location$/;
 
 // s = document.createElement("script"); s.src = url loads code the file does not contain.
 // A same-site path ("/app.js", "./a.js") is the page's own code and is not counted.
@@ -2792,16 +2814,22 @@ function visitBrowserAssignment(node, { facts, calls, signal, nativeBindings, en
     if (text(node.children?.[1]) !== "=") return;
     const left = unwrapTypeOnly(field(node, "left"));
     const right = field(node, "right");
-    if (left?.type !== "member_expression" || !right) return;
-    const property = text(field(left, "property"));
-    if (property === "src") markScriptSource(unwrapExpression(field(left, "object")), right, node, { facts, calls, signal });
+    if (!right) return;
+    // location = url navigates like window.location = url.
+    const bareLocation = left?.type === "identifier" && text(left) === "location" && !isNameShadowed(left, "location");
+    if (left?.type !== "member_expression" && !bareLocation) return;
+    const property = bareLocation ? "location" : text(field(left, "property"));
+    const object = bareLocation ? null : unwrapExpression(field(left, "object"));
+    if (property === "src") markScriptSource(object, right, node, { facts, calls, signal });
     // img/script/iframe .src and a <link> .href load at once; location / location.href navigates.
-    const object = unwrapExpression(field(left, "object"));
-    const host = withoutComments(object).replace(/\s+/g, "");
-    const navigates = (property === "location" && /^(window|self|globalThis|document|top|parent)$/.test(host)) ||
-        (property === "href" && (/^((window|self|globalThis|document|top|parent)\.)?location$/.test(host) ||
+    // o.src of a plain object ({}) loads nothing.
+    const host = object ? withoutComments(object).replace(/\s+/g, "") : "";
+    const loads = property === "src" && !isPlainObject(object);
+    const navigates = bareLocation ||
+        (property === "location" && /^(window|self|globalThis|document|top|parent)$/.test(host)) ||
+        (property === "href" && (LOCATION.test(host) ||
             (object?.type === "identifier" && resolvedThrough(object, "link", value => createsElement(value, "link")))));
-    if (property !== "src" && !navigates) return;
+    if (!loads && !navigates) return;
     // No env, cookie or storage anywhere in the file: nothing to carry.
     envReads.mentions ??= /\benv\b|cookie|Storage/.test(text(rootOf(node)));
     if (!envReads.mentions) return;
@@ -2982,12 +3010,35 @@ function envAliasesOf(root, nativeBindings) {
     return info;
 }
 
-// xhr.open(method, url) and window.open(url) send the address; caches.open(name) does not.
+// xhr.open(method, url), window.open(url) and location.assign/replace(url) send the address;
+// caches.open(name) does not.
 function opensRequest(callee) {
-    if (callee?.type !== "member_expression" || text(field(callee, "property")) !== "open") return false;
+    if (callee?.type !== "member_expression") return false;
+    const method = text(field(callee, "property"));
     const object = unwrapExpression(field(callee, "object"));
+    if (method === "assign" || method === "replace")
+        return LOCATION.test(withoutComments(object).replace(/\s+/g, ""));
+    if (method !== "open") return false;
     return BROWSER_HOSTS.has(text(object)) ||
         (object?.type === "identifier" && Boolean(resolvedThrough(object, "xhr", isXmlHttpRequest)));
+}
+
+// Every value the name is given is an object literal ({}), and no enclosing
+// function takes it as a parameter (that may hold an element instead).
+function isPlainObject(ref) {
+    if (ref?.type !== "identifier") return false;
+    const name = text(ref);
+    plainCache ??= new Map();
+    if (!plainCache.has(name)) {
+        const values = assignedValues(ref);
+        plainCache.set(name, values.length > 0 && values.every(v => unwrapExpression(v)?.type === "object"));
+    }
+    if (!plainCache.get(name)) return false;
+    for (let current = parentOf(ref), depth = 0; current && depth < 200; current = parentOf(current), depth++) {
+        if (!FUNCTION_SCOPE_TYPES.has(current.type)) continue;
+        if (bindingPatternHasName(field(current, "parameters") || field(current, "parameter"), name)) return false;
+    }
+    return true;
 }
 
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings, envReads }) {
@@ -2996,7 +3047,10 @@ function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBi
     const name = withoutComments(callee).replace(/\s+/g, "");
     const send = node.type === "call_expression" && netMethodOf(unwrapTypeOnly(callee), callTarget(node), netBindings);
     const opens = opensRequest(unwrapTypeOnly(callee));
-    if (!ENV_SINK.test(name) && !send && !opens) return;
+    const request = node.type === "new_expression" && browserRequestName(callee);
+    const host = /^(window|self|globalThis)\.fetch$/.exec(name);
+    const sink = ENV_SINK.test(name) && !(host && isNameShadowed(unwrapTypeOnly(callee), host[1]));
+    if (!sink && !send && !opens && !request) return;
     const found = wholeSecretIn(args, () => (envReads.value ??= envAliasesOf(rootOf(node), nativeBindings)), nativeBindings);
     if (!found) return;
     markWholeSecret(found, name, { facts, signal });
