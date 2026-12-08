@@ -3029,6 +3029,8 @@ function isNotLocationValue(value) {
 // A const cannot be reassigned, so its initializer is the only value it ever holds.
 function nearestConstValue(ref, name) {
     for (let current = parentOf(ref); current; current = parentOf(current)) {
+        // for (const location of xs) binds or writes location in its header, not in a declaration.
+        if (current.type === "for_in_statement" && bindingPatternHasName(field(current, "left"), name)) return null;
         if (FUNCTION_SCOPE_TYPES.has(current.type) && functionScopeHasBinding(current, name)) return null;
         if (LEXICAL_SCOPE_TYPES.has(current.type) && lexicalScopeHasBinding(current, name)) return constDeclaredIn(current, name);
         if (current.type === "program" && varScopeHasBinding(current, name)) return null;
