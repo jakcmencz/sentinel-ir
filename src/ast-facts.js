@@ -496,6 +496,8 @@ let declCache = null;
 // Per name: what hiddenCallee / isFunctionConstructorRef found through its assigned values.
 let resolvedCache = null;
 let plainCache = null;
+// Per scope and name: the value of its single const declarator (constDeclaredIn).
+let constCache = null;
 let parentCache = null;
 
 // tree-sitter finds a node's parent by walking down from the root, so asking
@@ -1699,6 +1701,7 @@ function extractFrom(ast) {
     declCache = null;
     resolvedCache = null;
     plainCache = null;
+    constCache = null;
     try {
         return extractFromTree(ast);
     } finally {
@@ -3025,12 +3028,16 @@ function isNotLocationValue(value) {
         !isNameShadowed(callee, "String") && !/\bString\s*=(?!=)/.test(text(rootOf(callee)));
 }
 
+const MEMBER_TARGETS = new Set(["member_expression", "subscript_expression"]);
+
 // The value of the nearest binding of name when that binding is a single const declarator.
 // A const cannot be reassigned, so its initializer is the only value it ever holds.
 function nearestConstValue(ref, name) {
     for (let current = parentOf(ref); current; current = parentOf(current)) {
         // for (const location of xs) binds or writes location in its header, not in a declaration.
-        if (current.type === "for_in_statement" && bindingPatternHasName(field(current, "left"), name)) return null;
+        // for (record.item of xs) writes a property; record itself stays bound outside.
+        if (current.type === "for_in_statement" && !MEMBER_TARGETS.has(unwrapTypeOnly(field(current, "left"))?.type) &&
+            bindingPatternHasName(field(current, "left"), name)) return null;
         if (FUNCTION_SCOPE_TYPES.has(current.type) && functionScopeHasBinding(current, name)) return null;
         if (LEXICAL_SCOPE_TYPES.has(current.type) && lexicalScopeHasBinding(current, name)) return constDeclaredIn(current, name);
         if (current.type === "program" && varScopeHasBinding(current, name)) return null;
@@ -3039,24 +3046,37 @@ function nearestConstValue(ref, name) {
 }
 
 function constDeclaredIn(scope, name) {
-    const found = [];
+    constCache ??= new Map();
+    const key = `${scope.type}:${scope.startIndex}:${scope.endIndex}`;
+    if (!constCache.has(key)) constCache.set(key, scanConstValues(scope));
+    return constCache.get(key).get(name) ?? null;
+}
+
+// One walk per scope: each name declared exactly once there by const name = value maps
+// to value; any other lexical declaration of a name (let, destructuring, twice) maps to null.
+function scanConstValues(scope) {
+    const values = new Map();
     const stack = [scope];
     while (stack.length) {
         for (const child of named(stack.pop()) || []) {
             if (FUNCTION_SCOPE_TYPES.has(child.type) || LEXICAL_SCOPE_TYPES.has(child.type)) continue;
             if (child.type === "lexical_declaration") {
-                for (const declarator of named(child).filter(d => d.type === "variable_declarator"))
-                    if (lexicalDeclarationHasName(declarator, name)) found.push([child, declarator]);
+                const isConst = text(child.children?.[0]) === "const";
+                for (const declarator of named(child).filter(d => d.type === "variable_declarator")) {
+                    const pattern = field(declarator, "name");
+                    const target = unwrapTypeOnly(pattern);
+                    const value = isConst && target?.type === "identifier" ? field(declarator, "value") : null;
+                    bindingPatternHasName(pattern, bound => {
+                        values.set(bound, values.has(bound) ? null : value);
+                        return false;
+                    });
+                }
                 continue;
             }
             stack.push(child);
         }
     }
-    if (found.length !== 1) return null;
-    const [declaration, declarator] = found[0];
-    const target = unwrapTypeOnly(field(declarator, "name"));
-    if (text(declaration.children?.[0]) !== "const" || target?.type !== "identifier") return null;
-    return field(declarator, "value");
+    return values;
 }
 
 // const location = String(x); location.replace(document.cookie, "") edits text, not the address.
@@ -3080,8 +3100,8 @@ function opensRequest(callee) {
         (object?.type === "identifier" && Boolean(resolvedThrough(object, "xhr", isXmlHttpRequest)));
 }
 
-// Every value the name is given is an object literal ({}), and no enclosing
-// function takes it as a parameter (that may hold an element instead).
+// The reference's own binding is const name = {}. A parameter, catch, loop header,
+// destructuring, import or global of the same name may hold an element instead.
 function isPlainObject(ref) {
     if (ref?.type !== "identifier") return false;
     const name = text(ref);
@@ -3091,11 +3111,7 @@ function isPlainObject(ref) {
         plainCache.set(name, values.length > 0 && values.every(v => unwrapExpression(v)?.type === "object"));
     }
     if (!plainCache.get(name)) return false;
-    for (let current = parentOf(ref), depth = 0; current && depth < 200; current = parentOf(current), depth++) {
-        if (!FUNCTION_SCOPE_TYPES.has(current.type)) continue;
-        if (bindingPatternHasName(field(current, "parameters") || field(current, "parameter"), name)) return false;
-    }
-    return true;
+    return unwrapExpression(nearestConstValue(ref, name))?.type === "object";
 }
 
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings, envReads }) {
