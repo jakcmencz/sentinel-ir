@@ -496,6 +496,8 @@ let declCache = null;
 // Per name: what hiddenCallee / isFunctionConstructorRef found through its assigned values.
 let resolvedCache = null;
 let plainCache = null;
+// Per scope and name: the value of its single const declarator (constDeclaredIn).
+let constCache = null;
 let parentCache = null;
 
 // tree-sitter finds a node's parent by walking down from the root, so asking
@@ -1699,6 +1701,7 @@ function extractFrom(ast) {
     declCache = null;
     resolvedCache = null;
     plainCache = null;
+    constCache = null;
     try {
         return extractFromTree(ast);
     } finally {
@@ -3039,6 +3042,13 @@ function nearestConstValue(ref, name) {
 }
 
 function constDeclaredIn(scope, name) {
+    constCache ??= new Map();
+    const key = `${scope.startIndex}:${scope.endIndex}:${name}`;
+    if (!constCache.has(key)) constCache.set(key, findConstValue(scope, name));
+    return constCache.get(key);
+}
+
+function findConstValue(scope, name) {
     const found = [];
     const stack = [scope];
     while (stack.length) {
@@ -3080,8 +3090,8 @@ function opensRequest(callee) {
         (object?.type === "identifier" && Boolean(resolvedThrough(object, "xhr", isXmlHttpRequest)));
 }
 
-// Every value the name is given is an object literal ({}), and no enclosing
-// function takes it as a parameter (that may hold an element instead).
+// The reference's own binding is const name = {}. A parameter, catch, loop header,
+// destructuring, import or global of the same name may hold an element instead.
 function isPlainObject(ref) {
     if (ref?.type !== "identifier") return false;
     const name = text(ref);
@@ -3091,11 +3101,7 @@ function isPlainObject(ref) {
         plainCache.set(name, values.length > 0 && values.every(v => unwrapExpression(v)?.type === "object"));
     }
     if (!plainCache.get(name)) return false;
-    for (let current = parentOf(ref), depth = 0; current && depth < 200; current = parentOf(current), depth++) {
-        if (!FUNCTION_SCOPE_TYPES.has(current.type)) continue;
-        if (bindingPatternHasName(field(current, "parameters") || field(current, "parameter"), name)) return false;
-    }
-    return true;
+    return unwrapExpression(nearestConstValue(ref, name))?.type === "object";
 }
 
 function visitEnvSink(node, callee, args, { facts, signal, netBindings, nativeBindings, envReads }) {
