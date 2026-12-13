@@ -24,9 +24,19 @@ const CASES = [
   ['typescript for of', 'critical', `const img: object = {};\nfor (const img of document.images) ${SEND};`, 'a.ts'],
   ['own const object', 'low', `const img = {};\n${SEND};`],
   ['own const object in a function', 'low', `function f() { const img = {}; ${SEND}; }`],
+  ['own const object, loop writes its property', 'low', `function f(xs) { const record = {}; for (record.item of xs) {} record.src = document.cookie; }`],
+  ['own const object, loop writes its index', 'low', `function f(xs, k) { const record = {}; for (record[k] in xs) {} record.src = document.cookie; }`],
   ['own const object with fetch elsewhere', 'medium', `const o = {};\no.src = document.cookie;\nfetch('/api/ping');`],
 ];
 
 for (const [name, want, code, target] of CASES) {
   test(`plain object src: ${name}`, () => assert.equal(risk(code, target), want));
 }
+
+// Each scope is scanned once, not once per name: many distinct local objects stay linear.
+test('many plain objects in one scope', () => {
+  const code = 'function f() {\n' + Array.from({ length: 3000 }, (_, i) => `  const o${i} = {}; o${i}.src = document.cookie;`).join('\n') + '\n}\n';
+  const started = Date.now();
+  assert.equal(risk(code), 'low');
+  assert.ok(Date.now() - started < 10000);
+});
