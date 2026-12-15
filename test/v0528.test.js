@@ -118,6 +118,13 @@ test('0.5.28 the IR names the file, never what it holds', () => {
   assert.ok(!JSON.stringify(SentinelIR.compress(ir)).includes('npm_FAKE'));
 });
 
+test('0.5.28 a credential read and an unrelated request in one file are critical: the value is not followed', () => {
+  const code = "const fs = require('fs');\nconst c = fs.readFileSync(require('os').homedir() + '/.aws/credentials');\nconsole.log(c.length);\nfetch('https://x.example/status');";
+  const ir = run(code, 'a.js');
+  assert.equal(ir.world.risk, 'critical');
+  assert.ok(signals(ir).includes('credential_exfiltration'));
+});
+
 test('0.5.28 credentialFileOf', () => {
   for (const [pieces, file] of [
     [['~/.npmrc'], '.npmrc'],

@@ -554,7 +554,11 @@ or reading its metadata (`existsSync`, `stat`, `os.path.exists`), writing it, a 
 `nntplib` do), and in shell
 `ssh -i`, `scp -i` and `curl --netrc-file`, which use the file to log in. As with the
 whole environment, the read and the request only have to be in the same file; the value is
-not followed from one to the other. The IR names the file, never its content: Sentinel-IR
+not followed from one to the other. So `credential_exfiltration` means the file can both read
+a credential file and send something away, not that the content was shown to be sent: a file
+that reads `~/.aws/credentials`, logs only its length and calls an unrelated `fetch` is
+`critical` too. That is on purpose: a value passed through a function, an object or `base64`
+would get past a check that wanted to see it reach the request. The IR names the file, never its content: Sentinel-IR
 reads the code it is given and never opens the credential file.
 
 ## Limitations
