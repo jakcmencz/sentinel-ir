@@ -133,7 +133,11 @@ test('0.5.29 ordinary CI steps stay medium and name nothing', () => {
     'deploy:\n  script:\n    - mkdir -p ~/.ssh && echo "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts\n',
     'jobs:\n  p:\n    steps:\n      - uses: x/publish@v1\n        with:\n          token: ${{ secrets.NPM_TOKEN }}\n',
     'jobs:\n  t:\n    steps:\n      - run: curl -fsSL https://x.example/data.json -o data.json\n      - run: echo "token: ${{ secrets.X }}" >> /dev/null\n',
-    'jobs:\n  t:\n    steps:\n      - run: echo hi\n      - run: base64 --version\n'
+    'jobs:\n  t:\n    steps:\n      - run: echo hi\n      - run: base64 --version\n',
+    'jobs:\n  t:\n    steps:\n      - run: |\n          auth="$(printf \'x-access-token:%s\' "$GH_TOKEN" | base64 | tr -d \'\\n\')"\n',
+    'jobs:\n  t:\n    steps:\n      - run: echo "$SIGNING_KEY_SECRET" | base64 -d > key.p12\n',
+    'jobs:\n  t:\n    steps:\n      - run: yq eval \'.version\' a.yml\n      - run: node -e "process.exit(0)"\n',
+    'jobs:\n  t:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: |\n            const m = /^v(\\d+)/.exec(tag);\n            const o = ast.literal_eval(x)\n  # one runner/system (aarch64-linux)\n'
   ]) {
     const r = ci(code, '.github/workflows/x.yml');
     assert.equal(r.risk, 'medium', code);
@@ -156,4 +160,17 @@ test('0.5.29 CI text checks stay bounded on long untrusted lines', () => {
   time(100);
   const small = Math.min(time(1000), time(1000)), large = Math.min(time(8000), time(8000));
   assert.ok(large / Math.max(small, 1) < 8 * 3, `${small} ms -> ${large} ms`);
+});
+
+test('0.5.29 rm -rf in a pipeline is named but stays medium; in a script it is high', () => {
+  const r = ci('jobs:\n  t:\n    steps:\n      - run: rm -rf node_modules dist\n', '.github/workflows/x.yml');
+  assert.equal(r.risk, 'medium');
+  assert.ok(r.forbidden.includes('destructive_fs'));
+  assert.equal(ci('rm -rf node_modules dist\n', 'clean.sh').risk, 'high');
+  assert.equal(ci('      - uses: actions/github-script@v7\n        with:\n          script: eval(context.payload.comment.body)\n', '.github/workflows/x.yml').risk, 'critical');
+  for (const code of ['          script: require("child_process").execSync(context.payload.comment.body)\n', '      - run: perl -e \'system("id")\'\n']) {
+    const r = ci(code, '.github/workflows/x.yml');
+    assert.equal(r.risk, 'critical', code);
+    assert.ok(r.forbidden.includes('process_spawn'), code);
+  }
 });

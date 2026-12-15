@@ -585,8 +585,10 @@ A secret is `${{ secrets.NAME }}`, `${{ github.token }}`, Azure `$(System.Access
 PowerShell `$env:API_KEY` or a variable named like a token, secret, password, API key or
 credentials. In a pipeline a token on a `curl` line is how a deploy logs in, so it is named
 (`secret_to_network`) but stays medium; in a script it is `env_exfiltration` (critical) as before.
-`chmod +x`, `crontab` or writing `~/.ssh` do not count as persistence in a pipeline: the runner is
-thrown away after the job. Not seen: a secret handed to another action (`with: token: ${{ secrets.X }}`),
+`rm -rf`, `chmod +x`, `crontab` or writing `~/.ssh` do not raise the risk in a pipeline (the runner
+is thrown away after the job), but `destructive_fs` is still named. The JavaScript words used for
+other unknown files (`process.exit`, `writeFile`, `yq eval`) are not checked there, only `eval(`.
+A secret encoded inside `$(…)` (a Basic auth header) or decoded (`base64 -d`) is not `secret_to_log`. Not seen: a secret handed to another action (`with: token: ${{ secrets.X }}`),
 what a called script or action does, and values that move between jobs or steps.
 
 ## Limitations
