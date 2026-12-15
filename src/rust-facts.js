@@ -13,7 +13,7 @@
 
 const TreeParser = require("./tree-parser");
 const { named, codeText, isComment, withoutComments } = require("./ir-text");
-const { emptyFacts, dangerousOf, markEnvExfiltration } = require("./ast-facts");
+const { emptyFacts, dangerousOf, markEnvExfiltration, credentialFileOf, CREDENTIAL_FRAGMENTS } = require("./ast-facts");
 
 const SECRETISH = /(token|secret|signature|api[_-]?key|apikey|password|passwd|credential|auth|hmac|digest)/i;
 
@@ -32,6 +32,9 @@ const WRITE_CALLS = new Set([
     "tempfile::tempfile", "tempfile::tempdir", "tempfile::NamedTempFile::new", "tempfile::Builder::new"
 ]);
 const READ_CALLS = new Set([...fsCalls(FS_READ), "walkdir::WalkDir::new"]);
+// Calls that return or open what the file holds; read_dir and read_link do not.
+const CONTENT_READ_CALLS = fsCalls(["read", "read_to_string", "File::open"]);
+const PIECE_SEARCH_NODES = 200;
 const OPEN_OPTIONS_CALLS = fsCalls(FS_OPEN_OPTIONS);
 const OPEN_WRITE_METHODS = new Set(["write", "append", "create", "create_new", "truncate"]);
 
@@ -84,7 +87,11 @@ const OUTBOUND_CALLS = new Set([
     "hyper::Client::new", "hyper::Client::builder", "hyper::client::conn::handshake",
     "hyper::client::conn::http1::handshake", "hyper::client::conn::http2::handshake",
     "hyper_util::client::legacy::Client::builder", "curl::easy::Easy::new", "curl::easy::Easy2::new",
-    "tungstenite::connect", "tokio_tungstenite::connect_async", "awc::Client::new", "awc::Client::default"
+    "tungstenite::connect", "tokio_tungstenite::connect_async", "awc::Client::new", "awc::Client::default",
+    // DNS queries and e-mail also carry data out (0.5.28).
+    "tokio::net::lookup_host", "hickory_resolver::Resolver::new", "hickory_resolver::TokioAsyncResolver::tokio",
+    "trust_dns_resolver::Resolver::new", "trust_dns_resolver::TokioAsyncResolver::tokio",
+    "lettre::SmtpTransport::relay", "lettre::SmtpTransport::starttls_relay", "lettre::SmtpTransport::builder_dangerous"
 ]);
 const INBOUND_CALLS = new Set([
     "std::net::TcpListener::bind", "tokio::net::TcpListener::bind", "async_std::net::TcpListener::bind",
@@ -464,6 +471,40 @@ function extractFrom(ast, options) {
         if (reads || !writes) ops.diskRead = true;
     };
 
+    // What each `let name = value` in the file assigns, by name; built on first use.
+    let letValues = null;
+    const valuesOf = (name) => {
+        if (!letValues) {
+            letValues = new Map();
+            for (const node of root.descendantsOfType("let_declaration")) {
+                const pattern = field(node, "pattern");
+                const value = field(node, "value");
+                if (pattern?.type !== "identifier" || !value) continue;
+                if (!letValues.has(pattern.text)) letValues.set(pattern.text, []);
+                letValues.get(pattern.text).push(value);
+            }
+        }
+        return letValues.get(name) || [];
+    };
+    // The credential file a path expression names: format!("{}/.ssh/id_rsa", home),
+    // home.join(".cargo").join("credentials.toml"), or a let bound to one.
+    const credentialFileIn = (start) => {
+        const pieces = [];
+        const stack = [{ node: start, depth: 0 }];
+        for (let seen = 0; stack.length && pieces.length < CREDENTIAL_FRAGMENTS && seen < PIECE_SEARCH_NODES; seen++) {
+            const { node, depth } = stack.pop();
+            if (node.type === "closure_expression") continue;
+            if (node.type === "string_content") {
+                pieces.push(node.text);
+                continue;
+            }
+            const next = node.type === "identifier" ? (depth < 3 ? valuesOf(node.text).slice(0, 3) : []) : named(node);
+            const nextDepth = node.type === "identifier" ? depth + 1 : depth;
+            for (let i = next.length - 1; i >= 0; i--) stack.push({ node: next[i], depth: nextDepth });
+        }
+        return credentialFileOf(pieces);
+    };
+
     // `name` is a resolved path; `call` the call (or macro) node it came from.
     const visitCall = (q, call, args) => {
         if (!q) return;
@@ -492,6 +533,11 @@ function extractFrom(ast, options) {
         if (READ_CALLS.has(q)) {
             ops.diskRead = true;
             calls.filesystem.add(q);
+            const file = CONTENT_READ_CALLS.has(q) && args && credentialFileIn(args);
+            if (file) {
+                ops.credentialRead = true;
+                signal("credential_read", `${q}(${file})`, call);
+            }
         }
         if (OPEN_OPTIONS_CALLS.has(q)) {
             calls.filesystem.add(q);
