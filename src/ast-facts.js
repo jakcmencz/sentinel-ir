@@ -168,22 +168,47 @@ const FS_CONTENT_READ = new Set([
 ]);
 const PIECE_SEARCH_NODES = 200;
 
-// The string pieces of a path expression in source order; a name stands for what is assigned to it.
-function pathFragments(start) {
+// Nodes of one path expression's own syntax read before giving up; what a name stands for
+// is bounded separately by PIECE_SEARCH_NODES.
+const PATH_SYNTAX_NODES = 4000;
+
+// Up to CREDENTIAL_FRAGMENTS string pieces of a path expression, in source order: the last ones
+// (read right to left), or the first ones. expand(node, depth) returns the node's piece (a string)
+// or the { node, depth } entries inside it in source order. cut: the syntax budget ran out.
+function pathPieces(start, expand, fromEnd) {
     const out = [];
-    const stack = [{ node: start, depth: 0 }];
-    for (let seen = 0; stack.length && out.length < CREDENTIAL_FRAGMENTS && seen < PIECE_SEARCH_NODES; seen++) {
+    const stack = start ? [{ node: start, depth: 0 }] : [];
+    let syntax = 0, values = 0;
+    while (stack.length && out.length < CREDENTIAL_FRAGMENTS) {
         const { node, depth } = stack.pop();
-        if (!node || FUNCTION_LITERALS.has(node.type)) continue;
-        if (node.type === "string_fragment") {
-            out.push(text(node));
+        if (depth === 0 ? ++syntax > PATH_SYNTAX_NODES : ++values > PIECE_SEARCH_NODES) {
+            if (depth === 0) return { pieces: fromEnd ? out.reverse() : out, cut: true };
             continue;
         }
-        const next = node.type === "identifier" ? (depth < 3 ? assignedValues(node).slice(0, 3) : []) : (named(node) || []);
-        const nextDepth = node.type === "identifier" ? depth + 1 : depth;
-        for (let i = next.length - 1; i >= 0; i--) stack.push({ node: next[i], depth: nextDepth });
+        const found = expand(node, depth);
+        if (typeof found === "string") out.push(found);
+        else if (fromEnd) for (const next of found) stack.push(next);
+        else for (let i = found.length - 1; i >= 0; i--) stack.push(found[i]);
     }
-    return out;
+    return { pieces: fromEnd ? out.reverse() : out, cut: false };
+}
+
+// The credential file a path expression names. The file name ends the path, so the last pieces
+// are checked first; a path too long to read to its start is also checked from the start
+// ('/home/u/.npmrc' + '' + '' + ...).
+function credentialFileAt(start, expand) {
+    const last = pathPieces(start, expand, true);
+    return credentialFileOf(last.pieces) || (last.cut ? credentialFileOf(pathPieces(start, expand, false).pieces) : null);
+}
+
+// The credential file a JavaScript path expression names; a name stands for what is assigned to it.
+function credentialFileIn(start) {
+    return credentialFileAt(start, (node, depth) => {
+        if (!node || FUNCTION_LITERALS.has(node.type)) return [];
+        if (node.type === "string_fragment") return text(node);
+        if (node.type === "identifier") return depth < 3 ? assignedValues(node).slice(0, 3).map(value => ({ node: value, depth: depth + 1 })) : [];
+        return (named(node) || []).map(child => ({ node: child, depth }));
+    });
 }
 
 // process.env.NPM_TOKEN or process.env["API_KEY"] inside an expression, also through a name
@@ -1734,6 +1759,7 @@ function emptyFacts() {
         operations: {
             inboundHttp: false,
             outboundHttp: false,
+            outboundNetwork: false,
             diskRead: false,
             diskWrite: false,
             diskDelete: false,
@@ -2707,7 +2733,7 @@ function visitCall(node, { facts, routes, imports, calls, signal, spawnBindings,
             signal("disk_write", name, node);
         } else if (FS_READ.has(fsMethod)) {
             facts.operations.diskRead = true;
-            const file = FS_CONTENT_READ.has(fsMethod) && credentialFileOf(pathFragments(callArgs[0]));
+            const file = FS_CONTENT_READ.has(fsMethod) && credentialFileIn(callArgs[0]);
             if (file) {
                 facts.operations.credentialRead = true;
                 signal("credential_read", `${name}(${file})`, node);
@@ -3560,6 +3586,7 @@ function visitNativeReference(node, { facts, calls, signal, nativeBindings }) {
 // postinstall that sends every token on the machine away. One secret-like
 // name next to a request is an ordinary API client and stays medium.
 function markEnvExfiltration(operations, signals) {
+    operations.outboundNetwork = operations.outboundHttp === true;
     if (!operations.outboundHttp) return;
     // A credential file (~/.npmrc, ~/.ssh/id_rsa, ~/.aws/credentials) read and a request in one file.
     if (operations.credentialRead) {
@@ -3625,4 +3652,4 @@ function riskOf(facts) {
     return "low";
 }
 
-module.exports = { extract, riskOf, dangerousOf, emptyFacts, markEnvExfiltration, credentialFileOf, CREDENTIAL_FRAGMENTS };
+module.exports = { extract, riskOf, dangerousOf, emptyFacts, markEnvExfiltration, credentialFileOf, credentialFileAt };

@@ -545,9 +545,13 @@ the IR as data; `suspicious_text` only tells the agent not to follow them.
 DNS queries (`dns`, `dns/promises`; Python `socket.gethostbyname` / `getaddrinfo`, dnspython;
 Rust `tokio::net::lookup_host`, hickory / trust-dns resolvers), raw TCP/TLS/UDP sockets
 (`net`, `tls`, `dgram`) and e-mail (`nodemailer`, Rust `lettre`) count as outbound requests
-(`outboundHttp`) since 0.5.28. The path may be a literal, a template, `path.join`,
+(`outboundHttp`) since 0.5.28. Since 0.5.29 the same value is also given as
+`outboundNetwork`, the clearer name; `outboundHttp` and the `outbound_http` signal stay for
+compatibility. The path may be a literal, a template, `path.join`,
 `os.path.expanduser`, `Path.home() / ".netrc"`, `format!("{}/.ssh/id_rsa", home)`, `.join(…)`
-or a variable holding one, also with backslashes. Not counted: checking that the file exists
+or a variable holding one, also with backslashes. Since 0.5.29 the file name is found
+however many pieces come before it (`'/x' + '/x' + … + '/.npmrc'`): a path is read from
+its end, up to 4,000 syntax nodes, and from its start when it is longer. Not counted: checking that the file exists
 or reading its metadata (`existsSync`, `stat`, `os.path.exists`), writing it, a public key
 (`id_rsa.pub`, `keyPath + ".pub"`), a path known only at run time, Python
 `netrc.netrc()` used only through `.authenticators(host)` (one login, as `ftplib` and

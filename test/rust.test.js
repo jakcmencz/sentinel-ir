@@ -52,7 +52,7 @@ async fn main() {
     assert.deepEqual(ir.facts.exports, ['app', 'items']);
     assert.deepEqual(ir.facts.imports, ['axum::Router', 'axum::routing::get', 'axum::routing::post', 'std::env']);
     assert.deepEqual(ir.facts.env, ['UPSTREAM_URL']);
-    assert.deepEqual(ops(ir), ['inboundHttp', 'outboundHttp']);
+    assert.deepEqual(ops(ir), ['inboundHttp', 'outboundHttp', 'outboundNetwork']);
     assert.deepEqual(ir.facts.calls.network, ['axum::serve', 'reqwest::get', 'tokio::net::TcpListener::bind']);
 });
 

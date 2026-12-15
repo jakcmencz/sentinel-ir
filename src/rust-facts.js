@@ -13,7 +13,7 @@
 
 const TreeParser = require("./tree-parser");
 const { named, codeText, isComment, withoutComments } = require("./ir-text");
-const { emptyFacts, dangerousOf, markEnvExfiltration, credentialFileOf, CREDENTIAL_FRAGMENTS } = require("./ast-facts");
+const { emptyFacts, dangerousOf, markEnvExfiltration, credentialFileAt } = require("./ast-facts");
 
 const SECRETISH = /(token|secret|signature|api[_-]?key|apikey|password|passwd|credential|auth|hmac|digest)/i;
 
@@ -488,22 +488,12 @@ function extractFrom(ast, options) {
     };
     // The credential file a path expression names: format!("{}/.ssh/id_rsa", home),
     // home.join(".cargo").join("credentials.toml"), or a let bound to one.
-    const credentialFileIn = (start) => {
-        const pieces = [];
-        const stack = [{ node: start, depth: 0 }];
-        for (let seen = 0; stack.length && pieces.length < CREDENTIAL_FRAGMENTS && seen < PIECE_SEARCH_NODES; seen++) {
-            const { node, depth } = stack.pop();
-            if (node.type === "closure_expression") continue;
-            if (node.type === "string_content") {
-                pieces.push(node.text);
-                continue;
-            }
-            const next = node.type === "identifier" ? (depth < 3 ? valuesOf(node.text).slice(0, 3) : []) : named(node);
-            const nextDepth = node.type === "identifier" ? depth + 1 : depth;
-            for (let i = next.length - 1; i >= 0; i--) stack.push({ node: next[i], depth: nextDepth });
-        }
-        return credentialFileOf(pieces);
-    };
+    const credentialFileIn = (start) => credentialFileAt(start, (node, depth) => {
+        if (node.type === "closure_expression") return [];
+        if (node.type === "string_content") return node.text;
+        if (node.type === "identifier") return depth < 3 ? valuesOf(node.text).slice(0, 3).map(value => ({ node: value, depth: depth + 1 })) : [];
+        return named(node).map(child => ({ node: child, depth }));
+    });
 
     // `name` is a resolved path; `call` the call (or macro) node it came from.
     const visitCall = (q, call, args) => {

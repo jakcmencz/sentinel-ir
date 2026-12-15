@@ -33,7 +33,10 @@ export interface RiskSignal {
 
 export interface Operations {
     inboundHttp: boolean;
+    /** Any outbound request; since 0.5.28 also DNS, sockets and e-mail. Kept for compatibility: outboundNetwork says the same. */
     outboundHttp: boolean;
+    /** Since 0.5.29: any outbound network use (HTTP, DNS, raw sockets, e-mail); the same value as outboundHttp. */
+    outboundNetwork?: boolean;
     diskRead: boolean;
     diskWrite: boolean;
     diskDelete: boolean;
