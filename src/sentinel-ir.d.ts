@@ -59,6 +59,12 @@ export interface Operations {
     browserStorageDump?: boolean;
     /** Since 0.5.22: browserStorageDump and outboundHttp in one file; critical. */
     browserExfiltration?: boolean;
+    /** Since 0.5.28: the content of a known credential file read (~/.npmrc, ~/.ssh/id_rsa, ~/.aws/credentials, .cursor/mcp.json…); medium. */
+    credentialRead?: boolean;
+    /** Since 0.5.28: credentialRead and outboundHttp (also DNS, sockets, e-mail) in one file; critical. The value is not followed: this means the file can do both, not that the content was shown to be sent. */
+    credentialExfiltration?: boolean;
+    /** Since 0.5.28: a secret environment value in a DNS query name; critical. */
+    dnsExfiltration?: boolean;
 }
 
 export interface Facts {

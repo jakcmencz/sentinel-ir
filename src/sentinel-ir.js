@@ -204,6 +204,10 @@ const remembered = (pattern) => {
 const PIPE_SHELL = new RegExp(PIPE + SHELL);
 const SECRET_VAR = /\$\{?\w{0,40}(token|secret|passw(or)?d|api_?key|credentials)/;
 const RECURSIVE = /\s(-(?=[a-z]*r)[a-z]+|--recursive)\b/;
+// A file whose content is a credential (lower-cased; ~/.ssh/id_rsa.pub is not one).
+const CRED_FILE = String.raw`(\.npmrc|\.pypirc|[._]netrc|\.git-credentials|\.vault-token|\.pgpass|\.aws[\\/]credentials|\.docker[\\/]config\.json|\.kube[\\/]config|\.cargo[\\/]credentials(\.toml)?|\.ssh[\\/]id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.config[\\/]gh[\\/]hosts\.yml|application_default_credentials\.json|claude_desktop_config\.json|\.(cursor|vscode)[\\/]mcp\.json)(?![\w.-])`;
+const CRED_TEXT = new RegExp(CRED_FILE);
+const SENDERS = String.raw`(curl|wget|nc|ncat|netcat|socat|invoke-webrequest|iwr|invoke-restmethod|irm)\b`;
 const UNSUPPORTED_TEXT = {
     pipeToShell: remembered(anyOf(
         gated(PIPE_SHELL, new RegExp(String.raw`\b(curl|wget)\b${CMD}${PIPE}${SHELL}|\bbase64\s+(-d|--decode)\b${CMD}${PIPE}${SHELL}`)),
@@ -218,6 +222,15 @@ const UNSUPPORTED_TEXT = {
         new RegExp(String.raw`\b(env|printenv)\s*${PIPE}(curl|wget|nc|ncat|netcat)\b`),
         gated(SECRET_VAR, new RegExp(String.raw`\b(curl|wget)\b${CMD}${SECRET_VAR.source}`))
     )),
+    // A credential file piped or uploaded to a network command: cat ~/.ssh/id_rsa | curl -d @- …,
+    // curl --data-binary @~/.npmrc …, nc host 4444 < ~/.aws/credentials. curl --netrc-file, ssh -i
+    // and scp -i use the file to log in and do not count.
+    credentialExfiltration: remembered(gated(CRED_TEXT, anyOf(
+        new RegExp(String.raw`${CRED_FILE}${CMD}(?:${PIPE}${CMD}){0,2}?${PIPE}${SENDERS}`),
+        new RegExp(String.raw`\b(curl|wget)\b${CMD}\s(-d|--data(-binary|-raw|-urlencode)?|-f|--form|-t|--upload-file|--post-file|--body-file)\s*=?\s*['"]?[^\s'"]*${CRED_FILE}`),
+        new RegExp(String.raw`\b(invoke-webrequest|iwr|invoke-restmethod|irm)\b${CMD}\s-(infile|body)\b${CMD}${CRED_FILE}`),
+        new RegExp(String.raw`\b(nc|ncat|netcat|socat)\b${CMD}<\s*['"]?[^\s'"]*${CRED_FILE}`)
+    ))),
     processSpawn: /\b(system|exec|spawn|popen|shell_exec|passthru|proc_open)\s*\(|%x[({[]/,
     destructiveFs: remembered(anyOf(
         gated(RECURSIVE, new RegExp(String.raw`\brm\s+(${CMD}\s)?(-(?=[a-z]*r)[a-z]+|--recursive)\b`)),
@@ -238,7 +251,7 @@ function languageTextRisk(language, lower) {
         const t = UNSUPPORTED_TEXT;
         lower = joinLines(lower);
         if (t.pipeToShell.test(lower) || t.reverseShell.test(lower) || t.envExfiltration.test(lower)
-            || t.processSpawn.test(lower)) return "critical";
+            || t.credentialExfiltration.test(lower) || t.processSpawn.test(lower)) return "critical";
         if (t.destructiveFs.test(lower) || t.persistence.test(lower)) return "high";
         if (t.network.test(lower) || t.crypto.test(lower)) return "medium";
         return "low";
@@ -395,6 +408,7 @@ const LANGUAGE_FORBIDDEN_TEXT = {
         ["pipe_to_shell", UNSUPPORTED_TEXT.pipeToShell],
         ["reverse_shell", UNSUPPORTED_TEXT.reverseShell],
         ["env_exfiltration", UNSUPPORTED_TEXT.envExfiltration],
+        ["credential_exfiltration", UNSUPPORTED_TEXT.credentialExfiltration],
         ["process_spawn", UNSUPPORTED_TEXT.processSpawn],
         ["destructive_fs", UNSUPPORTED_TEXT.destructiveFs]
     ]

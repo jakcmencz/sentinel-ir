@@ -12,7 +12,7 @@
 
 const TreeParser = require("./tree-parser");
 const { named, codeText } = require("./ir-text");
-const { emptyFacts, dangerousOf, markEnvExfiltration } = require("./ast-facts");
+const { emptyFacts, dangerousOf, markEnvExfiltration, credentialFileOf, CREDENTIAL_FRAGMENTS } = require("./ast-facts");
 
 const ENV_WHOLE_METHODS = new Set(["copy", "items", "values"]);
 const ENV_SINKS = new Set(["json.dumps", "json.dump", "builtins.str", "builtins.repr", "pickle.dumps", "base64.b64encode", "urllib.parse.urlencode"]);
@@ -157,8 +157,13 @@ const URL_OPENER_METHODS = new Set(["open", "retrieve"]);
 const NETWORK_CALLS = new Set([
     "urllib.request.urlopen", "urllib.request.urlretrieve", "socket.socket", "socket.create_connection",
     "http.client.HTTPConnection", "http.client.HTTPSConnection", "ftplib.FTP", "ftplib.FTP_TLS",
-    "smtplib.SMTP", "smtplib.SMTP_SSL", "telnetlib.Telnet", "aiohttp.request"
+    "smtplib.SMTP", "smtplib.SMTP_SSL", "telnetlib.Telnet", "aiohttp.request",
+    // A DNS query sends the name it asks for (0.5.28).
+    "socket.gethostbyname", "socket.gethostbyname_ex", "socket.getaddrinfo", "dns.resolver.resolve", "dns.resolver.query"
 ]);
+const DNS_CALLS = new Set(["socket.gethostbyname", "socket.gethostbyname_ex", "socket.getaddrinfo", "dns.resolver.resolve", "dns.resolver.query"]);
+const CONFIG_READ = /^configparser\.(Raw|Safe)?ConfigParser\(\)\.read$/;
+const PIECE_SEARCH_NODES = 200;
 const SERVER_CALLS = new Set([
     "http.server.HTTPServer", "http.server.ThreadingHTTPServer", "socketserver.TCPServer",
     "socketserver.ThreadingTCPServer", "wsgiref.simple_server.make_server"
@@ -467,7 +472,12 @@ function createResolver(root) {
         return out;
     }
 
-    return { resolve, attributeNames };
+    // What a name is assigned (x = value) in the scope that binds it.
+    function valuesOf(node) {
+        const entries = lookup(node.text, node);
+        return entries ? entries.filter(e => e.kind === "alias").map(e => e.value) : [];
+    }
+    return { resolve, attributeNames, valuesOf };
 }
 
 function callArguments(call) {
@@ -515,7 +525,7 @@ function extractFrom(ast) {
 
     facts.ast = true;
     const root = ast.root;
-    const { resolve, attributeNames: attributeNamesOf } = createResolver(root);
+    const { resolve, attributeNames: attributeNamesOf, valuesOf } = createResolver(root);
     const ops = facts.operations;
     const routes = new Set();
     const imports = new Set();
@@ -545,6 +555,79 @@ function extractFrom(ast) {
             for (let i = current.namedChildCount - 1; i >= 0; i--) stack.push(current.namedChild(i));
         }
         return false;
+    };
+
+    // Visits an expression and the values of the names in it (bounded), in source order,
+    // until visit returns something.
+    const searchValue = (start, visit) => {
+        const stack = start ? [{ node: start, depth: 0 }] : [];
+        for (let seen = 0; stack.length && seen < PIECE_SEARCH_NODES; seen++) {
+            const { node, depth } = stack.pop();
+            if (node.type === "lambda") continue;
+            const found = visit(node);
+            if (found) return found;
+            const next = node.type === "identifier" ? (depth < 3 ? valuesOf(node).slice(0, 3) : []) : named(node);
+            const nextDepth = node.type === "identifier" ? depth + 1 : depth;
+            for (let i = next.length - 1; i >= 0; i--) stack.push({ node: next[i], depth: nextDepth });
+        }
+        return null;
+    };
+    const credentialFileIn = (start) => {
+        const pieces = [];
+        searchValue(start, node => {
+            if (node.type === "string_content") pieces.push(node.text);
+            return pieces.length >= CREDENTIAL_FRAGMENTS;
+        });
+        return credentialFileOf(pieces);
+    };
+    // os.environ["NPM_TOKEN"] / os.getenv("API_KEY") inside an expression: what a DNS query would spell out.
+    const envSecretIn = (start) => searchValue(start, node => {
+        let name = null;
+        if (node.type === "subscript" && resolve(field(node, "value")).has("os.environ")) {
+            name = stringLiteral(field(node, "subscript"));
+        } else if (node.type === "call" && [...resolve(field(node, "function"))].some(q => q === "os.getenv" || q === "os.environ.get")) {
+            const { positional, keywords } = callArguments(node);
+            name = stringLiteral(positional[0] || keywords.get("key"));
+        }
+        return name && SECRETISH.test(name) ? `os.environ.${name}` : null;
+    });
+    // The credential file a reading call opens: open("~/.netrc"), (Path.home() / ".aws" / "credentials").read_text(),
+    // netrc.netrc(), ConfigParser().read("~/.pypirc").
+    // netrc.netrc().authenticators(host) looks up the login for one host, as ftplib and
+    // nntplib do; anything else done with the parsed file (.hosts, str()) reads all of it.
+    let identifiersByName = null;
+    const loginLookupOnly = (call) => {
+        const parent = call.parent;
+        if (parent?.type === "attribute" && parent.childForFieldName("attribute")?.text === "authenticators") return true;
+        const left = parent?.type === "assignment" ? field(parent, "left") : null;
+        if (left?.type !== "identifier") return false;
+        if (!identifiersByName) {
+            identifiersByName = new Map();
+            for (const node of root.descendantsOfType("identifier")) {
+                if (!identifiersByName.has(node.text)) identifiersByName.set(node.text, []);
+                identifiersByName.get(node.text).push(node);
+            }
+        }
+        return identifiersByName.get(left.text).every(node => {
+            const use = node.parent;
+            if (use?.type === "assignment" && sameNode(field(use, "left"), node)) return true;
+            return use?.type === "attribute" && sameNode(field(use, "object"), node) &&
+                field(use, "attribute")?.text === "authenticators";
+        });
+    };
+    const credentialRead = (q, fn, positional, keywords, call) => {
+        if (q === "netrc.netrc") {
+            if (loginLookupOnly(call)) return null;
+            const file = positional[0] || keywords.get("file");
+            return file ? credentialFileIn(file) : ".netrc";
+        }
+        if (q === `${PATH}.read_text` || q === `${PATH}.read_bytes`) return credentialFileIn(field(fn, "object"));
+        if (CONFIG_READ.test(q)) return credentialFileIn(positional[0] || keywords.get("filenames"));
+        if (!OPEN_CALLS.has(q) || q === "os.fdopen") return null;
+        const modeNode = keywords.get("mode") || positional[OPEN_CALLS.get(q)];
+        const mode = modeNode ? stringLiteral(modeNode) : "r";
+        if (mode !== null && /[wax]/.test(mode) && !mode.includes("+")) return null;
+        return credentialFileIn(q === `${PATH}.open` ? field(fn, "object") : positional[0] || keywords.get("file"));
     };
 
     const visitImport = (module, node) => {
@@ -604,6 +687,11 @@ function extractFrom(ast) {
             signal("env_dump", `os.environ -> ${sink.replace(/^builtins\./, "")}`, call);
         }
         for (const q of resolve(field(call, "function"))) {
+            const file = !ops.credentialRead && credentialRead(q, fn, positional, keywords, call);
+            if (file) {
+                ops.credentialRead = true;
+                signal("credential_read", `${q.replace(/^builtins\./, "").replace(/^pathlib\.Path\(\)/, "Path")}(${file})`, call);
+            }
             const dot = q.lastIndexOf(".");
             const head = q.slice(0, dot);
             const tail = q.slice(dot + 1);
@@ -672,6 +760,11 @@ function extractFrom(ast) {
                 ops.outboundHttp = true;
                 calls.network.add(q);
                 signal("outbound_http", q, call);
+                const secret = DNS_CALLS.has(q) && envSecretIn(positional[0] || keywords.get("host") || keywords.get("hostname") || keywords.get("qname"));
+                if (secret) {
+                    ops.dnsExfiltration = true;
+                    signal("dns_exfiltration", `${q}(${secret})`, call);
+                }
             } else if (SERVER_CALLS.has(q)) {
                 ops.inboundHttp = true;
                 calls.network.add(q);
