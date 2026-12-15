@@ -110,7 +110,8 @@ const NET_PAGINATE = new Set(["all", "each"]);
 const NET_BINDING_SPEC = {
     modules: NET_MODULES,
     functions: NET_FUNCTIONS,
-    submodules: new Set(["default"]),
+    // { promises } from "dns" is dns/promises
+    submodules: new Set(["default", "promises"]),
     factories: new Set(["create", "extend", "agent"])
 };
 // Promise callbacks that receive the module: import("fs").then(m => m.rmSync(p))
@@ -2341,8 +2342,10 @@ function netMethodOf(callee, { object, property }, netBindings) {
         if (spawnResolvesBinding(callee, property, "modules", netBindings)) return property;
         // { request } from "undici" yes; { isAxiosError } from "axios" no
         if (!spawnResolvesBinding(callee, property, "functions", netBindings)) return null;
+        // { resolve as r } from "dns": the method is the export, not the local name
         const scope = spawnNearestBindingScope(callee, property);
-        return NET_FUNCTIONS.has(netBindings.origins.get(`${spawnScopeKey(scope)}|${property}`)) ? property : null;
+        const origin = netBindings.origins.get(`${spawnScopeKey(scope)}|${property}`);
+        return NET_FUNCTIONS.has(origin) ? origin : null;
     }
     // require("got")(u)
     return NET_MODULES.has(inlineModuleSource(callee)) ? "call" : null;

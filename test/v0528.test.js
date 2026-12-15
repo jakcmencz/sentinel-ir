@@ -49,6 +49,12 @@ const DNS = [
   ['js dns.resolve token', 'a.js', "const dns = require('dns');\ndns.resolve(process.env.NPM_TOKEN + '.x.example', () => {});"],
   ['js dns/promises lookup through a variable', 'a.js', "const { lookup } = require('dns/promises');\nconst host = `${process.env.GITHUB_TOKEN}.x.example`;\nlookup(host);"],
   ['py gethostbyname environ', 'a.py', "import os, socket\nsocket.gethostbyname(os.environ['NPM_TOKEN'] + '.x.example')"],
+  ['js renamed import', 'a.js', "import { resolve as r } from 'dns';\nr(process.env.NPM_TOKEN + '.x.example', () => {});"],
+  ['js renamed require', 'a.js', "const { lookup: l } = require('dns');\nl(process.env.NPM_TOKEN + '.x.example', () => {});"],
+  ['js promises from node:dns', 'a.js', "import { promises } from 'node:dns';\npromises.resolveTxt(process.env.NPM_TOKEN + '.x.example');"],
+  ['js promises renamed by require', 'a.js', "const { promises: d } = require('dns');\nd.lookup(process.env.NPM_TOKEN + '.x.example');"],
+  ['py getaddrinfo host=', 'a.py', "import os, socket\nsocket.getaddrinfo(host=os.environ['NPM_TOKEN'] + '.x', port=53)"],
+  ['py resolve qname= getenv key=', 'a.py', "import os, dns.resolver\ndns.resolver.resolve(qname=os.getenv(key='API_KEY') + '.x')"],
   ['py dnspython getenv', 'a.py', "import os, dns.resolver\ndns.resolver.resolve(os.getenv('AWS_SECRET_ACCESS_KEY') + '.x.example', 'TXT')"]
 ];
 

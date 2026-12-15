@@ -586,7 +586,8 @@ function extractFrom(ast) {
         if (node.type === "subscript" && resolve(field(node, "value")).has("os.environ")) {
             name = stringLiteral(field(node, "subscript"));
         } else if (node.type === "call" && [...resolve(field(node, "function"))].some(q => q === "os.getenv" || q === "os.environ.get")) {
-            name = stringLiteral(callArguments(node).positional[0]);
+            const { positional, keywords } = callArguments(node);
+            name = stringLiteral(positional[0] || keywords.get("key"));
         }
         return name && SECRETISH.test(name) ? `os.environ.${name}` : null;
     });
@@ -759,7 +760,7 @@ function extractFrom(ast) {
                 ops.outboundHttp = true;
                 calls.network.add(q);
                 signal("outbound_http", q, call);
-                const secret = DNS_CALLS.has(q) && envSecretIn(positional[0]);
+                const secret = DNS_CALLS.has(q) && envSecretIn(positional[0] || keywords.get("host") || keywords.get("hostname") || keywords.get("qname"));
                 if (secret) {
                     ops.dnsExfiltration = true;
                     signal("dns_exfiltration", `${q}(${secret})`, call);
