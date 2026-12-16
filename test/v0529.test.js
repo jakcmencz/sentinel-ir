@@ -190,3 +190,12 @@ test('0.5.29 /dig in a URL is not a DNS command', () => {
   assert.ok(!r.forbidden.includes('dns_exfiltration'));
   assert.ok(ci('run: R=$(dig +short ${{ secrets.TOKEN }}.x.example)\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
 });
+
+test('0.5.29 an encoded secret written to a file is not secret_to_log', () => {
+  for (const code of ['run: echo "${{ secrets.KEY }}" | base64 > key.b64\n', 'run: echo $SIGNING_SECRET | base64 -w0 >> out.txt\n']) {
+    const r = ci(code, '.github/workflows/x.yml');
+    assert.equal(r.risk, 'medium', code);
+    assert.ok(!r.forbidden.includes('secret_to_log'), code);
+  }
+  assert.ok(ci('run: echo "${{ secrets.KEY }}" | base64 | tee /dev/stderr\n', '.github/workflows/x.yml').forbidden.includes('secret_to_log'));
+});
