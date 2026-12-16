@@ -206,3 +206,10 @@ test('0.5.29 toJSON(secrets) outside ${{ }} (a comment) is not secrets_dump', ()
   assert.deepEqual(r.forbidden, []);
   assert.ok(ci("run: echo '${{ format('{0}', toJSON(secrets)) }}'\n", '.github/workflows/x.yml').forbidden.includes('secrets_dump'));
 });
+
+test('0.5.29 an encoded secret sent to stderr still reaches the log', () => {
+  for (const code of ['run: echo ${{ secrets.KEY }} | base64 >&2\n', 'run: echo ${{ secrets.KEY }} | base64 2>/dev/null\n', 'run: echo ${{ secrets.KEY }} | base64 > /dev/stderr\n']) {
+    assert.ok(ci(code, '.github/workflows/x.yml').forbidden.includes('secret_to_log'), code);
+  }
+  assert.ok(!ci('run: echo ${{ secrets.KEY }} | base64 1> k.b64\n', '.github/workflows/x.yml').forbidden.includes('secret_to_log'));
+});
