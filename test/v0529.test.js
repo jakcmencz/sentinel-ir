@@ -199,3 +199,10 @@ test('0.5.29 an encoded secret written to a file is not secret_to_log', () => {
   }
   assert.ok(ci('run: echo "${{ secrets.KEY }}" | base64 | tee /dev/stderr\n', '.github/workflows/x.yml').forbidden.includes('secret_to_log'));
 });
+
+test('0.5.29 toJSON(secrets) outside ${{ }} (a comment) is not secrets_dump', () => {
+  const r = ci('# never use toJSON(secrets) here\nrun: ls\n', '.github/workflows/x.yml');
+  assert.equal(r.risk, 'medium');
+  assert.deepEqual(r.forbidden, []);
+  assert.ok(ci("run: echo '${{ format('{0}', toJSON(secrets)) }}'\n", '.github/workflows/x.yml').forbidden.includes('secrets_dump'));
+});
