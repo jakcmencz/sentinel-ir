@@ -242,3 +242,7 @@ test('0.5.29 >| file and >& file hide an encoded secret from the log', () => {
   }
   assert.ok(ci('run: echo ${{ secrets.KEY }} | base64 >&2\n', '.github/workflows/x.yml').forbidden.includes('secret_to_log'));
 });
+
+test('0.5.29 a quoted # inside ${{ }} does not hide toJSON(secrets)', () => {
+  assert.ok(ci("run: echo '${{ format('#{0}', toJSON(secrets)) }}'\n", '.github/workflows/x.yml').forbidden.includes('secrets_dump'));
+});

