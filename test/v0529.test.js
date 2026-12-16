@@ -235,3 +235,10 @@ test('0.5.29 /dig in a URL query is not a DNS command', () => {
 test('0.5.29 ${{ and toJSON(secrets) in two comments are not secrets_dump', () => {
   assert.deepEqual(ci('# write ${{\n# never toJSON(secrets) }}\nrun: ls\n', '.github/workflows/x.yml').forbidden, []);
 });
+
+test('0.5.29 >| file and >& file hide an encoded secret from the log', () => {
+  for (const code of ['run: echo ${{ secrets.KEY }} | base64 >| k.b64\n', 'run: echo ${{ secrets.KEY }} | base64 >& k.b64\n']) {
+    assert.ok(!ci(code, '.github/workflows/x.yml').forbidden.includes('secret_to_log'), code);
+  }
+  assert.ok(ci('run: echo ${{ secrets.KEY }} | base64 >&2\n', '.github/workflows/x.yml').forbidden.includes('secret_to_log'));
+});
