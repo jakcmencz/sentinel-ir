@@ -176,3 +176,10 @@ test('0.5.29 rm -rf in a pipeline is named but stays medium; in a script it is h
     assert.ok(r.forbidden.includes('process_spawn'), code);
   }
 });
+
+test('0.5.29 a pipeline of blank lines after a secret stays linear', () => {
+  const time = (n) => { const c = 'run: echo ${{ secrets.A }}\n' + ' \n'.repeat(n); const t = process.hrtime.bigint(); run(c, '.github/workflows/x.yml'); return Number(process.hrtime.bigint() - t) / 1e6; };
+  time(1000);
+  const small = Math.min(time(5000), time(5000)), large = Math.min(time(40000), time(40000));
+  assert.ok(large / Math.max(small, 1) < 8 * 3, `${small} ms -> ${large} ms`);
+});

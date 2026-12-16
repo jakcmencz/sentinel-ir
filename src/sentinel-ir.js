@@ -242,7 +242,7 @@ const UNSUPPORTED_TEXT = {
     // A secret printed encoded, which gets it past log masking: a step that is only
     // echo ${{ secrets.NPM_TOKEN }} | base64. Kept in a variable ($(printf … | base64) for a
     // Basic auth header) or decoded (base64 -d) it is not shown.
-    secretToLog: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`^[\s-]*(run:\s*|script:\s*|- )?['"]?(echo|printf)\b${CMD}${CI_SECRET}${CMD}${PIPE}(base64|basenc|xxd|od|rev)\b(?!\s+(-d|--decode|-D)\b)`, "m"))),
+    secretToLog: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`^[ \t-]*(run:\s*|script:\s*|- )?['"]?(echo|printf)\b${CMD}${CI_SECRET}${CMD}${PIPE}(base64|basenc|xxd|od|rev)\b(?!\s+(-d|--decode|-D)\b)`, "m"))),
     // A credential file piped or uploaded to a network command: cat ~/.ssh/id_rsa | curl -d @- …,
     // curl --data-binary @~/.npmrc …, nc host 4444 < ~/.aws/credentials. curl --netrc-file, ssh -i
     // and scp -i use the file to log in and do not count.
