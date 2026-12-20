@@ -12,7 +12,7 @@
 
 const TreeParser = require("./tree-parser");
 const { named, codeText } = require("./ir-text");
-const { emptyFacts, dangerousOf, markEnvExfiltration, credentialFileOf, CREDENTIAL_FRAGMENTS } = require("./ast-facts");
+const { emptyFacts, dangerousOf, markEnvExfiltration, credentialFileAt } = require("./ast-facts");
 
 const ENV_WHOLE_METHODS = new Set(["copy", "items", "values"]);
 const ENV_SINKS = new Set(["json.dumps", "json.dump", "builtins.str", "builtins.repr", "pickle.dumps", "base64.b64encode", "urllib.parse.urlencode"]);
@@ -572,14 +572,12 @@ function extractFrom(ast) {
         }
         return null;
     };
-    const credentialFileIn = (start) => {
-        const pieces = [];
-        searchValue(start, node => {
-            if (node.type === "string_content") pieces.push(node.text);
-            return pieces.length >= CREDENTIAL_FRAGMENTS;
-        });
-        return credentialFileOf(pieces);
-    };
+    const credentialFileIn = (start) => credentialFileAt(start, (node, depth) => {
+        if (node.type === "lambda") return [];
+        if (node.type === "string_content") return node.text;
+        if (node.type === "identifier") return depth < 3 ? valuesOf(node).slice(0, 3).map(value => ({ node: value, depth: depth + 1 })) : [];
+        return named(node).map(child => ({ node: child, depth }));
+    });
     // os.environ["NPM_TOKEN"] / os.getenv("API_KEY") inside an expression: what a DNS query would spell out.
     const envSecretIn = (start) => searchValue(start, node => {
         let name = null;
@@ -687,7 +685,7 @@ function extractFrom(ast) {
             signal("env_dump", `os.environ -> ${sink.replace(/^builtins\./, "")}`, call);
         }
         for (const q of resolve(field(call, "function"))) {
-            const file = !ops.credentialRead && credentialRead(q, fn, positional, keywords, call);
+            const file = credentialRead(q, fn, positional, keywords, call);
             if (file) {
                 ops.credentialRead = true;
                 signal("credential_read", `${q.replace(/^builtins\./, "").replace(/^pathlib\.Path\(\)/, "Path")}(${file})`, call);

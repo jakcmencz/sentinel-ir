@@ -88,6 +88,10 @@ function resolveLanguage(language, target) {
         : { language: "unknown", supported: false, extension: SAFE_EXTENSION.test(match[0]) ? match[0] : "(unnamed)" };
 }
 
+// CI pipeline files. They are not parsed: their commands are checked with the same text
+// patterns as an unsupported script, and analysisStatus stays incomplete.
+const CI_FILE = /(^|[\\/])(\.gitlab-ci\.ya?ml|azure-pipelines\.ya?ml|bitbucket-pipelines\.ya?ml|jenkinsfile|\.github[\\/]workflows[\\/][^\\/]+\.ya?ml|\.circleci[\\/]config\.ya?ml|\.buildkite[\\/]pipeline\.ya?ml)$/i;
+
 const DEFAULTS = Object.freeze({
     pressure: 0.5,
     confidence: 0.75,
@@ -107,9 +111,11 @@ function numberOr(value, fallback, min, max) {
 function readOptions(options = {}) {
     const opts = options && typeof options === "object" ? options : {};
     const target = typeof opts.target === "string" ? opts.target : null;
+    const language = resolveLanguage(opts.language, target);
     return {
         target,
-        ...resolveLanguage(opts.language, target),
+        ...language,
+        ci: !language.supported && language.requested === undefined && CI_FILE.test(target || ""),
         pressure: numberOr(opts.pressure, DEFAULTS.pressure, 0, 1),
         confidence: numberOr(opts.confidence, DEFAULTS.confidence, 0, 1),
         budget: numberOr(opts.budget, DEFAULTS.budget, 0, Infinity),
@@ -208,6 +214,12 @@ const RECURSIVE = /\s(-(?=[a-z]*r)[a-z]+|--recursive)\b/;
 const CRED_FILE = String.raw`(\.npmrc|\.pypirc|[._]netrc|\.git-credentials|\.vault-token|\.pgpass|\.aws[\\/]credentials|\.docker[\\/]config\.json|\.kube[\\/]config|\.cargo[\\/]credentials(\.toml)?|\.ssh[\\/]id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.config[\\/]gh[\\/]hosts\.yml|application_default_credentials\.json|claude_desktop_config\.json|\.(cursor|vscode)[\\/]mcp\.json)(?![\w.-])`;
 const CRED_TEXT = new RegExp(CRED_FILE);
 const SENDERS = String.raw`(curl|wget|nc|ncat|netcat|socat|invoke-webrequest|iwr|invoke-restmethod|irm)\b`;
+// A secret as a pipeline names it: ${{ secrets.NAME }}, ${{ github.token }}, $CI_JOB_TOKEN,
+// Azure $(System.AccessToken), PowerShell $env:API_KEY, or a shell variable named like one.
+const CI_SECRET = String.raw`(\$\{\{\s*(secrets\.\w+|github\.token)\s*\}\}|\$\{?\w{0,40}(token|secret|passw(or)?d|api_?key|credentials)|\$\([\w.]{0,40}(token|secret|passw(or)?d|api_?key)[\w.]{0,40}\)|\$env:\w{0,40}(token|secret|passw(or)?d|api_?key))`;
+const CI_SECRET_TEXT = new RegExp(CI_SECRET);
+// nslookup, dig…, also by a path (/usr/bin/dig, ./dig, ~/bin/nslookup).
+const DNS_COMMAND = String.raw`(?:(?:\.{0,2}|~)\/(?:[\w.-]+\/)*)?(?:nslookup|dig|drill|resolve-dnsname)`;
 const UNSUPPORTED_TEXT = {
     pipeToShell: remembered(anyOf(
         gated(PIPE_SHELL, new RegExp(String.raw`\b(curl|wget)\b${CMD}${PIPE}${SHELL}|\bbase64\s+(-d|--decode)\b${CMD}${PIPE}${SHELL}`)),
@@ -218,10 +230,23 @@ const UNSUPPORTED_TEXT = {
         /\/dev\/(tcp|udp)\//,
         gated(/\s-[a-z]*[ec]\b/, new RegExp(String.raw`\b(nc|ncat|netcat)\b${CMD}\s-[a-z]*[ec]\b`))
     )),
-    envExfiltration: remembered(anyOf(
-        new RegExp(String.raw`\b(env|printenv)\s*${PIPE}(curl|wget|nc|ncat|netcat)\b`),
-        gated(SECRET_VAR, new RegExp(String.raw`\b(curl|wget)\b${CMD}${SECRET_VAR.source}`))
-    )),
+    envExfiltration: new RegExp(String.raw`\b(env|printenv)\s*${PIPE}(curl|wget|nc|ncat|netcat)\b`),
+    // A token on a curl or wget command line. In a script that is env_exfiltration (critical);
+    // in a CI pipeline it is how a deploy logs in, so it is only named (secret_to_network).
+    secretSent: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`\b(curl|wget)\b${CMD}${CI_SECRET}`))),
+    secretSentByScript: remembered(gated(SECRET_VAR, new RegExp(String.raw`\b(curl|wget)\b${CMD}${SECRET_VAR.source}`))),
+    // A secret piped into a raw socket: echo $NPM_TOKEN | nc x.example 80. Nothing logs in that way.
+    secretToSocket: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`${CI_SECRET}${CMD}${PIPE}(nc|ncat|netcat|socat|telnet)\b`))),
+    // Every secret of the workflow at once: ${{ toJSON(secrets) }}.
+    secretsDump: /\$\{\{(?:(?!\}\}|\n[ \t]*#)[\s\S]){0,200}\btojson\(\s*secrets\s*\)|\$\{\{\s*secrets\s*\}\}/,
+    // A secret in a DNS query name: nslookup $TOKEN.x.example, /usr/bin/dig ${{ secrets.NPM_TOKEN }}.x.example.
+    // The command stands where a command can: not inside a URL (https://x.example/dig?…).
+    dnsExfiltration: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`(?:^|[\s;&|(\x60'"])(?:(['"])${DNS_COMMAND}\1|${DNS_COMMAND})(?=\s)${CMD}${CI_SECRET}`, "m"))),
+    // A secret printed encoded, which gets it past log masking: a step that is only
+    // echo ${{ secrets.NPM_TOKEN }} | base64. Kept in a variable ($(printf … | base64) for a
+    // Basic auth header), decoded (base64 -d) or written to a file (> key.b64; 2> and >&2 still
+    // reach the log) it is not shown.
+    secretToLog: remembered(gated(CI_SECRET_TEXT, new RegExp(String.raw`^[ \t-]*(run:\s*|script:\s*|- )?['"]?(echo|printf)\b${CMD}${CI_SECRET}${CMD}${PIPE}(base64|basenc|xxd|od|rev)\b(?!\s+(-d|--decode|-D)\b)(?![^\n;&|]*?(?<![\d>])1?>[>|]?\s*(?:&\s*(?!\d|-))?(?!\/dev\/(stderr|stdout|tty|fd\/[12])\b)[^\s;&|])`, "m"))),
     // A credential file piped or uploaded to a network command: cat ~/.ssh/id_rsa | curl -d @- …,
     // curl --data-binary @~/.npmrc …, nc host 4444 < ~/.aws/credentials. curl --netrc-file, ssh -i
     // and scp -i use the file to log in and do not count.
@@ -232,6 +257,10 @@ const UNSUPPORTED_TEXT = {
         new RegExp(String.raw`\b(nc|ncat|netcat|socat)\b${CMD}<\s*['"]?[^\s'"]*${CRED_FILE}`)
     ))),
     processSpawn: /\b(system|exec|spawn|popen|shell_exec|passthru|proc_open)\s*\(|%x[({[]/,
+    // In a pipeline the script: of actions/github-script calls regex.exec( and comments say
+    // "runner/system (…)" or "operating system(s)": only a bare call or child_process counts there.
+    ciProcessSpawn: /(?<![\w.\/-])(system|exec|spawn|popen|shell_exec|passthru|proc_open)\((?!s\))|\bchild_process\b|\b(execsync|spawnsync|execfilesync)\s*\(/,
+    ciEval: /(?<![\w.])eval\s*\(/,
     destructiveFs: remembered(anyOf(
         gated(RECURSIVE, new RegExp(String.raw`\brm\s+(${CMD}\s)?(-(?=[a-z]*r)[a-z]+|--recursive)\b`)),
         /\bmkfs\b|\bdd\s+if=/
@@ -246,13 +275,16 @@ const joinLines = (lower) => lower.replace(/\\\r?\n/g, " ");
 
 const RISK_ORDER = ["low", "medium", "high", "critical"];
 
-function languageTextRisk(language, lower) {
+function languageTextRisk(language, lower, ci = false) {
     if (language === "unknown") {
         const t = UNSUPPORTED_TEXT;
         lower = joinLines(lower);
         if (t.pipeToShell.test(lower) || t.reverseShell.test(lower) || t.envExfiltration.test(lower)
-            || t.credentialExfiltration.test(lower) || t.processSpawn.test(lower)) return "critical";
-        if (t.destructiveFs.test(lower) || t.persistence.test(lower)) return "high";
+            || (!ci && t.secretSentByScript.test(lower)) || t.secretToSocket.test(lower) || t.secretsDump.test(lower) || t.dnsExfiltration.test(lower)
+            || t.credentialExfiltration.test(lower) || (ci ? t.ciProcessSpawn : t.processSpawn).test(lower)) return "critical";
+        // A CI runner is thrown away after the job: rm -rf of a build folder, chmod +x or
+        // writing ~/.ssh there is cleanup or setup, not damage that lasts.
+        if ((!ci && (t.destructiveFs.test(lower) || t.persistence.test(lower))) || t.secretToLog.test(lower)) return "high";
         if (t.network.test(lower) || t.crypto.test(lower)) return "medium";
         return "low";
     }
@@ -266,10 +298,13 @@ function languageTextRisk(language, lower) {
 
 // Code the parser could not read to the end, or could not read at all
 // (unsupported language), is never low: what it hides is unknown.
-function inferRisk(filePath, content = "", facts = null, language = "javascript", supported = true) {
-    const fallback = textRisk(filePath, content, facts, language);
+function inferRisk(filePath, content = "", facts = null, language = "javascript", supported = true, ci = false) {
+    // The JavaScript words textRisk looks for (process.exit, writeFile, yq eval) are not what a
+    // pipeline does; there only eval( counts.
+    const fallback = ci ? (UNSUPPORTED_TEXT.ciEval.test(String(content || "").toLowerCase()) ? "critical" : "low")
+        : textRisk(filePath, content, facts, language);
     if (facts?.ast) return fallback;
-    const own = languageTextRisk(language, String(content || "").toLowerCase());
+    const own = languageTextRisk(language, String(content || "").toLowerCase(), ci);
     const risk = RISK_ORDER.indexOf(own) > RISK_ORDER.indexOf(fallback) ? own : fallback;
     return risk === "low" ? "medium" : risk;
 }
@@ -407,14 +442,18 @@ const LANGUAGE_FORBIDDEN_TEXT = {
     unknown: [
         ["pipe_to_shell", UNSUPPORTED_TEXT.pipeToShell],
         ["reverse_shell", UNSUPPORTED_TEXT.reverseShell],
-        ["env_exfiltration", UNSUPPORTED_TEXT.envExfiltration],
+        ["env_exfiltration", { test: (s, ci) => UNSUPPORTED_TEXT.envExfiltration.test(s) || UNSUPPORTED_TEXT.secretToSocket.test(s) || (!ci && UNSUPPORTED_TEXT.secretSentByScript.test(s)) }],
+        ["secrets_dump", UNSUPPORTED_TEXT.secretsDump],
+        ["dns_exfiltration", UNSUPPORTED_TEXT.dnsExfiltration],
         ["credential_exfiltration", UNSUPPORTED_TEXT.credentialExfiltration],
-        ["process_spawn", UNSUPPORTED_TEXT.processSpawn],
+        ["secret_to_log", UNSUPPORTED_TEXT.secretToLog],
+        ["secret_to_network", { test: (s, ci) => ci && UNSUPPORTED_TEXT.secretSent.test(s) }],
+        ["process_spawn", { test: (s, ci) => (ci ? UNSUPPORTED_TEXT.ciProcessSpawn : UNSUPPORTED_TEXT.processSpawn).test(s) }],
         ["destructive_fs", UNSUPPORTED_TEXT.destructiveFs]
     ]
 };
 
-function inferForbidden(content = "", facts = null, language = "javascript") {
+function inferForbidden(content = "", facts = null, language = "javascript", ci = false) {
     if (facts?.ast) {
         return [...new Set(facts.dangerous || [])];
     }
@@ -423,7 +462,11 @@ function inferForbidden(content = "", facts = null, language = "javascript") {
     const forbidden = [];
     const joined = language === "unknown" ? joinLines(lower) : lower;
     for (const [name, pattern] of LANGUAGE_FORBIDDEN_TEXT[language] || []) {
-        if (pattern.test(joined)) forbidden.push(name);
+        if (pattern.test(joined, ci)) forbidden.push(name);
+    }
+    if (ci) {
+        if (UNSUPPORTED_TEXT.ciEval.test(lower)) forbidden.push("eval");
+        return forbidden;
     }
 
     if (lower.includes("eval(")) forbidden.push("eval");
@@ -506,6 +549,9 @@ function compressFacts(facts) {
 // Code nested thousands of levels deep overflows the stack of the recursive
 // extractors; it gets the same text-heuristic IR as a file that did not parse.
 function extractFacts(content, opts) {
+    if (opts.ci) {
+        return { ...AstFacts.emptyFacts(), error: "CI pipeline configuration: checked with text patterns only, not parsed" };
+    }
     if (!opts.supported) {
         return {
             ...AstFacts.emptyFacts(),
@@ -533,11 +579,11 @@ function analyze(content, options = {}) {
         language: opts.language,
         objective: inferObjective(content, opts.consecutiveFailures, facts),
         constraints: inferConstraints(opts.target, opts.consecutiveFailures),
-        risk: inferRisk(opts.target, content, facts, opts.language, opts.supported),
+        risk: inferRisk(opts.target, content, facts, opts.language, opts.supported, opts.ci),
         pressure: opts.pressure,
         confidence: opts.confidence,
         budget: opts.budget,
-        forbidden: inferForbidden(content, facts, opts.language),
+        forbidden: inferForbidden(content, facts, opts.language, opts.ci),
         summary: summarize(content, facts, opts.language),
         analysisStatus: facts.ast === true ? 'complete' : 'incomplete',
         facts

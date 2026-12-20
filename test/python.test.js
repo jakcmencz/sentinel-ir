@@ -46,7 +46,7 @@ def _private():
     assert.deepEqual(ir.facts.exports, ['health', 'items']);
     assert.deepEqual(ir.facts.imports, ['flask', 'os', 'requests']);
     assert.deepEqual(ir.facts.env, ['UPSTREAM_URL']);
-    assert.deepEqual(ops(ir), ['inboundHttp', 'outboundHttp']);
+    assert.deepEqual(ops(ir), ['inboundHttp', 'outboundHttp', 'outboundNetwork']);
     assert.deepEqual(ir.facts.calls.network, ['app.get', 'app.route', 'requests.get']);
 });
 
