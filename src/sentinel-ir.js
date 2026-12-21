@@ -273,6 +273,12 @@ const UNSUPPORTED_TEXT = {
 // A command continued on the next line (`curl … \` newline `| sh`) is one line.
 const joinLines = (lower) => lower.replace(/\\\r?\n/g, " ");
 
+// In a script "eval" is a command (eval, class_eval), not part of a word like "Evaluating".
+// The yq command (yq eval, also after flags: yq -o json eval) only evaluates a YAML expression;
+// a variable named yq (yq = eval(x), $yq = eval …, yq.eval) is not the command.
+const YQ_EVAL = /(?<![\w$@%.-])yq(?:\.exe)?["']?(?:[ \t]+-[^\s;|&`$()]*(?:[ \t]+[^\s;|&`$()=-][^\s;|&`$()]*)?){0,8}[ \t]+eval(?:-all)?\b/g;
+const scriptEval = (lower) => /(\b|_)eval\b/.test(joinLines(lower).replace(YQ_EVAL, "yq"));
+
 const RISK_ORDER = ["low", "medium", "high", "critical"];
 
 function languageTextRisk(language, lower, ci = false) {
@@ -374,9 +380,8 @@ function textRisk(filePath, content = "", facts = null, language = "javascript")
         return risk;
     }
 
-    // In a script "eval" is a command (eval, class_eval), not part of a word like "Evaluating".
     if (
-        (language === "unknown" ? /(\b|_)eval\b/.test(lower) : lower.includes("eval")) ||
+        (language === "unknown" ? scriptEval(lower) : lower.includes("eval")) ||
         lower.includes("process.exit") ||
         lower.includes("exec(") ||
         lower.includes("spawn(") ||
@@ -469,8 +474,10 @@ function inferForbidden(content = "", facts = null, language = "javascript", ci 
         return forbidden;
     }
 
-    if (lower.includes("eval(")) forbidden.push("eval");
+    if (lower.includes("eval(") || (language === "unknown" && scriptEval(lower))) forbidden.push("eval");
     if (lower.includes("process.exit")) forbidden.push("process.exit");
+    // Every word textRisk makes a script critical by is named.
+    if (language === "unknown" && /exec\(|spawn\(/.test(lower) && !forbidden.includes("process_spawn")) forbidden.push("process_spawn");
     if (lower.includes("fs.rm")) forbidden.push("fs.rm");
     if (lower.includes("child_process")) forbidden.push("child_process");
     if (NATIVE_TEXT.test(lower)) forbidden.push("native_code");
