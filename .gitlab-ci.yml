@@ -86,6 +86,65 @@ python_recall:
     - test "$(git -C /tmp/bandit rev-parse HEAD)" = "2d0b675b04c80ae42277e10500db06a0a37bae17"
     - node scripts/python-recall.js /tmp/bandit/examples
 
+# sentinel-ir-mcp depends on a ^ range of sentinel-ir, so npx gives its users
+# every new sentinel-ir in the range without a new sentinel-ir-mcp release.
+# Its whole test suite runs against this checkout, packed as npm would publish
+# it; on release tags it must pass before `publish`.
+mcp_compat:
+  stage: test
+  image: node:${NODE_VERSION}
+  parallel:
+    matrix:
+      - NODE_VERSION: ["20", "22", "24"]
+  script:
+    - npm pack --silent --pack-destination /tmp
+    - git clone --quiet --depth 1 https://gitlab.com/jakubrojicek11/sentinel-ir-mcp.git /tmp/mcp
+    - cd /tmp/mcp && git log --oneline -1
+    - npm ci --no-audit --no-fund
+    - npm install --no-save --no-audit --no-fund /tmp/sentinel-ir-*.tgz
+    - node -e 'const v = require("sentinel-ir/package.json").version, want = require(process.argv[1] + "/package.json").version; if (v !== want) { console.error(`sentinel-ir ${v} installed, expected ${want}`); process.exit(1); } console.log(`sentinel-ir-mcp ${require("./package.json").version} with sentinel-ir ${v} (range ${require("./package.json").dependencies["sentinel-ir"]})`)' "$CI_PROJECT_DIR"
+    - npm test
+
+# The same on Windows, on Node 24: on release tags before `publish`, by hand on branches.
+mcp_compat_windows:
+  stage: test
+  tags: [saas-windows-medium-amd64]
+  rules:
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_COMMIT_BRANCH'
+      when: manual
+      allow_failure: true
+  variables:
+    NODE_VERSION: "24.22.1"
+    npm_config_audit: "false"
+    npm_config_fund: "false"
+  cache:
+    - key: node-win-$NODE_VERSION
+      paths:
+        - node-dist/
+  script:
+    - $ProgressPreference = "SilentlyContinue"
+    - 'try { Add-MpPreference -ExclusionPath $env:CI_PROJECT_DIR, $env:TEMP, "$env:LOCALAPPDATA\npm-cache", C:\nodejs-ci -ErrorAction Stop } catch { Write-Host "Defender exclusions not set: $_" }'
+    - New-Item -ItemType Directory -Force node-dist | Out-Null
+    - $zip = "node-dist\node-v$env:NODE_VERSION-win-x64.zip"
+    - if (-not (Test-Path $zip)) { Invoke-WebRequest "https://nodejs.org/dist/v$env:NODE_VERSION/node-v$env:NODE_VERSION-win-x64.zip" -OutFile $zip }
+    - Expand-Archive $zip -DestinationPath C:\nodejs-ci
+    - $env:Path = "C:\nodejs-ci\node-v$env:NODE_VERSION-win-x64;" + $env:Path
+    - node -v
+    - $pack = Join-Path $env:TEMP "ir-pack"; New-Item -ItemType Directory -Force $pack | Out-Null
+    - npm pack --silent --pack-destination $pack
+    - $tgz = (Get-ChildItem $pack\sentinel-ir-*.tgz).FullName
+    - $mcp = Join-Path $env:TEMP "mcp"
+    - git clone --quiet --depth 1 https://gitlab.com/jakubrojicek11/sentinel-ir-mcp.git $mcp
+    - Set-Location $mcp
+    - npm ci
+    - if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - npm install --no-save $tgz
+    - if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - node -p "'sentinel-ir ' + require('sentinel-ir/package.json').version"
+    - node --test (Get-ChildItem test\*.test.js | ForEach-Object FullName)
+    - exit $LASTEXITCODE
+
 # Exercise the post-publish verifier whenever it changes, in the publish image,
 # without publishing: the latest release must pass; a package that has never
 # had provenance and an unpublished version must fail.
