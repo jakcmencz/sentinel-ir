@@ -12,7 +12,10 @@ test('0.5.30 yq eval in a script only evaluates YAML: not critical', () => {
     ['b.sh', 'cat x.yml | yq eval -\n'],
     ['c.sh', "yq  eval-all '. as $i ireduce ({}; . * $i)' a.yml b.yml\n"],
     ['d.ps1', "yq eval '.x' a.yml\n"],
-    ['Makefile', "version:\n\tyq eval '.version' chart.yaml\n"]
+    ['Makefile', "version:\n\tyq eval '.version' chart.yaml\n"],
+    ['flags.sh', "yq -i eval '.a = 1' a.yml\nyq -o json eval '.a' a.yml\nyq --output-format=json eval-all '.' a.yml\n"],
+    ['cont.sh', "yq \\\n  eval '.version' package.yml\n"],
+    ['path.sh', "/usr/local/bin/yq eval '.v' a.yml\n"]
   ]) {
     const ir = run(code, target);
     assert.equal(ir.world.risk, 'medium', target);
@@ -25,6 +28,12 @@ test('0.5.30 a script made critical by eval, exec( or spawn( says so in forbidde
     ['e.sh', 'eval "$(cat ./generated)"\n', ['eval']],
     ['agent.sh', 'eval "$(ssh-agent -s)"\n', ['eval']],
     ['yq-then-eval.sh', "yq eval '.cmd' a.yml\neval \"$CMD\"\n", ['eval']],
+    ['comment-yq.sh', '# run yq\neval "$PAYLOAD"\n', ['eval']],
+    ['yq-alone.sh', 'yq\neval "$PAYLOAD"\n', ['eval']],
+    ['yq-semi.sh', "yq '.a' f.yml; eval \"$X\"\n", ['eval']],
+    ['yq-and.sh', "yq '.a' f.yml && eval \"$X\"\n", ['eval']],
+    ['yq-pipe.sh', "yq '.a' f.yml | eval \"$(cat)\"\n", ['eval']],
+    ['yq-subst.sh', 'yq "$(eval $X)" f.yml\n', ['eval']],
     ['m.rb', 'Foo.instance_eval { bar }\n', ['eval']],
     ['x.pl', 'myexec($cmd);\n', ['process_spawn']],
     ['y.lua', 'proc.spawn(cmd)\n', ['process_spawn']]

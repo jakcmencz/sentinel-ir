@@ -270,12 +270,14 @@ const UNSUPPORTED_TEXT = {
     crypto: /\b(openssl|gpg|ssh-keygen)\b/
 };
 
-// In a script "eval" is a command (eval, class_eval), not part of a word like "Evaluating";
-// yq eval (yq e is the same) only evaluates a YAML expression.
-const SCRIPT_EVAL = /(?<!\byq\s+)(\b|_)eval\b/;
-
 // A command continued on the next line (`curl … \` newline `| sh`) is one line.
 const joinLines = (lower) => lower.replace(/\\\r?\n/g, " ");
+
+// In a script "eval" is a command (eval, class_eval), not part of a word like "Evaluating".
+// yq eval (also after flags: yq -o json eval) only evaluates a YAML expression; the yq command
+// ends at a newline, ; | & or a substitution, so a later eval still counts.
+const YQ_EVAL = /\byq\b[^\n;|&`$()]{0,200}?\beval(?:-all)?\b/g;
+const scriptEval = (lower) => /(\b|_)eval\b/.test(joinLines(lower).replace(YQ_EVAL, "yq"));
 
 const RISK_ORDER = ["low", "medium", "high", "critical"];
 
@@ -379,7 +381,7 @@ function textRisk(filePath, content = "", facts = null, language = "javascript")
     }
 
     if (
-        (language === "unknown" ? SCRIPT_EVAL.test(lower) : lower.includes("eval")) ||
+        (language === "unknown" ? scriptEval(lower) : lower.includes("eval")) ||
         lower.includes("process.exit") ||
         lower.includes("exec(") ||
         lower.includes("spawn(") ||
@@ -472,7 +474,7 @@ function inferForbidden(content = "", facts = null, language = "javascript", ci 
         return forbidden;
     }
 
-    if (lower.includes("eval(") || (language === "unknown" && SCRIPT_EVAL.test(lower))) forbidden.push("eval");
+    if (lower.includes("eval(") || (language === "unknown" && scriptEval(lower))) forbidden.push("eval");
     if (lower.includes("process.exit")) forbidden.push("process.exit");
     // Every word textRisk makes a script critical by is named.
     if (language === "unknown" && /exec\(|spawn\(/.test(lower) && !forbidden.includes("process_spawn")) forbidden.push("process_spawn");
