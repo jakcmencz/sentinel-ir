@@ -15,7 +15,9 @@ test('0.5.30 yq eval in a script only evaluates YAML: not critical', () => {
     ['Makefile', "version:\n\tyq eval '.version' chart.yaml\n"],
     ['flags.sh', "yq -i eval '.a = 1' a.yml\nyq -o json eval '.a' a.yml\nyq --output-format=json eval-all '.' a.yml\n"],
     ['cont.sh', "yq \\\n  eval '.version' package.yml\n"],
-    ['path.sh', "/usr/local/bin/yq eval '.v' a.yml\n"]
+    ['path.sh', "/usr/local/bin/yq eval '.v' a.yml\n"],
+    ['exe.ps1', "& \"C:\\tools\\yq.exe\" eval '.v' a.yml\nyq.exe e '.v' a.yml\n"],
+    ['quoted.sh', "\"$YQ_DIR/yq\" eval '.v' a.yml\n"]
   ]) {
     const ir = run(code, target);
     assert.equal(ir.world.risk, 'medium', target);
