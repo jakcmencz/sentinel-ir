@@ -141,7 +141,9 @@ mcp_compat_windows:
     - if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - npm install --no-save $tgz
     - if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    - node -p "'sentinel-ir ' + require('sentinel-ir/package.json').version"
+    - $want = (Get-Content "$env:CI_PROJECT_DIR\package.json" -Raw | ConvertFrom-Json).version
+    - $have = node -p "require('sentinel-ir/package.json').version"
+    - 'Write-Host "sentinel-ir $have installed, this package is $want"; if ($have -ne $want) { exit 1 }'
     - node --test (Get-ChildItem test\*.test.js | ForEach-Object FullName)
     - exit $LASTEXITCODE
 
