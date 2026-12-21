@@ -270,6 +270,10 @@ const UNSUPPORTED_TEXT = {
     crypto: /\b(openssl|gpg|ssh-keygen)\b/
 };
 
+// In a script "eval" is a command (eval, class_eval), not part of a word like "Evaluating";
+// yq eval (yq e is the same) only evaluates a YAML expression.
+const SCRIPT_EVAL = /(?<!\byq\s+)(\b|_)eval\b/;
+
 // A command continued on the next line (`curl … \` newline `| sh`) is one line.
 const joinLines = (lower) => lower.replace(/\\\r?\n/g, " ");
 
@@ -374,9 +378,8 @@ function textRisk(filePath, content = "", facts = null, language = "javascript")
         return risk;
     }
 
-    // In a script "eval" is a command (eval, class_eval), not part of a word like "Evaluating".
     if (
-        (language === "unknown" ? /(\b|_)eval\b/.test(lower) : lower.includes("eval")) ||
+        (language === "unknown" ? SCRIPT_EVAL.test(lower) : lower.includes("eval")) ||
         lower.includes("process.exit") ||
         lower.includes("exec(") ||
         lower.includes("spawn(") ||
@@ -469,8 +472,10 @@ function inferForbidden(content = "", facts = null, language = "javascript", ci 
         return forbidden;
     }
 
-    if (lower.includes("eval(")) forbidden.push("eval");
+    if (lower.includes("eval(") || (language === "unknown" && SCRIPT_EVAL.test(lower))) forbidden.push("eval");
     if (lower.includes("process.exit")) forbidden.push("process.exit");
+    // Every word textRisk makes a script critical by is named.
+    if (language === "unknown" && /exec\(|spawn\(/.test(lower) && !forbidden.includes("process_spawn")) forbidden.push("process_spawn");
     if (lower.includes("fs.rm")) forbidden.push("fs.rm");
     if (lower.includes("child_process")) forbidden.push("child_process");
     if (NATIVE_TEXT.test(lower)) forbidden.push("native_code");

