@@ -274,9 +274,9 @@ const UNSUPPORTED_TEXT = {
 const joinLines = (lower) => lower.replace(/\\\r?\n/g, " ");
 
 // In a script "eval" is a command (eval, class_eval), not part of a word like "Evaluating".
-// yq eval (also after flags: yq -o json eval) only evaluates a YAML expression; the yq command
-// ends at a newline, ; | & or a substitution, so a later eval still counts.
-const YQ_EVAL = /\byq\b[^\n;|&`$()]{0,200}?\beval(?:-all)?\b/g;
+// The yq command (yq eval, also after flags: yq -o json eval) only evaluates a YAML expression;
+// a variable named yq (yq = eval(x), $yq = eval …, yq.eval) is not the command.
+const YQ_EVAL = /(?<![\w$@%.-])yq(?:[ \t]+-[^\s;|&`$()]*(?:[ \t]+[^\s;|&`$()=-][^\s;|&`$()]*)?){0,8}[ \t]+eval(?:-all)?\b/g;
 const scriptEval = (lower) => /(\b|_)eval\b/.test(joinLines(lower).replace(YQ_EVAL, "yq"));
 
 const RISK_ORDER = ["low", "medium", "high", "critical"];

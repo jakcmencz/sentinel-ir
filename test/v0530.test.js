@@ -34,6 +34,10 @@ test('0.5.30 a script made critical by eval, exec( or spawn( says so in forbidde
     ['yq-and.sh', "yq '.a' f.yml && eval \"$X\"\n", ['eval']],
     ['yq-pipe.sh', "yq '.a' f.yml | eval \"$(cat)\"\n", ['eval']],
     ['yq-subst.sh', 'yq "$(eval $X)" f.yml\n', ['eval']],
+    ['var.rb', 'yq = eval(config)\n', ['eval']],
+    ['var.pl', 'my $yq = eval $expression;\n', ['eval']],
+    ['dot.lua', 'yq.eval(s)\n', ['eval']],
+    ['arg.sh', 'yq "$(cat f)" eval\n', ['eval']],
     ['m.rb', 'Foo.instance_eval { bar }\n', ['eval']],
     ['x.pl', 'myexec($cmd);\n', ['process_spawn']],
     ['y.lua', 'proc.spawn(cmd)\n', ['process_spawn']]
