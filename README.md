@@ -1,5 +1,7 @@
 # sentinel-ir
 
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/18427/baseline)](https://www.bestpractices.dev/en/projects/18427/baseline-1)
+
 Structural IR for AI reasoning over code.
 
 `sentinel-ir` turns a JavaScript, TypeScript, Python or Rust source file into a small, structural JSON
