@@ -661,6 +661,12 @@ npm test
    runs `npm publish --provenance` through npm trusted publishing (GitLab
    OIDC, no stored npm token).
 
+`sentinel-ir-mcp` depends on a `^` range of `sentinel-ir`, so `npx` gives
+its users a new release without a new `sentinel-ir-mcp`. Before `publish`,
+the `mcp_compat` jobs run the whole `sentinel-ir-mcp` test suite (its `main`)
+against this package as `npm pack` builds it: Linux on Node 20/22/24 in every
+pipeline, Windows on Node 24 on release tags (by hand on branches).
+
 ## Sponsor
 
 Sentinel-IR has one maintainer, Jakub ([@jakcmencz](https://github.com/jakcmencz)).
