@@ -2370,15 +2370,29 @@ function fsMethodOf(callee, { object, property }, host, fsBindings) {
 }
 
 // The network function a call reaches through a bound HTTP module, or null.
+// Classes that open a connection; new https.Agent() or new http.Server() do not.
+const NET_CONNECT_CLASSES = new Set(["Socket", "TLSSocket", "WebSocket", "ClientRequest", "Client", "SMTPConnection"]);
 function netConstructorName(constructor, netBindings) {
     const ctor = unwrapTypeOnly(constructor);
     if (!ctor) return null;
     let base = ctor;
     while (base?.type === "member_expression") base = unwrapTypeOnly(field(base, "object"));
-    const bound = base?.type === "identifier"
-        ? spawnResolvesBinding(base, text(base), "modules", netBindings) ||
-            (base === ctor && spawnResolvesBinding(base, text(base), "functions", netBindings))
-        : NET_MODULES.has(inlineModuleSource(base));
+    let bound;
+    if (base === ctor) {
+        if (ctor.type !== "identifier") return null;
+        const name = text(ctor);
+        // new WebSocket(url) with WebSocket = require("ws"): the module is the class.
+        if (spawnResolvesBinding(ctor, name, "modules", netBindings)) bound = true;
+        else if (spawnResolvesBinding(ctor, name, "functions", netBindings)) {
+            const scope = spawnNearestBindingScope(ctor, name);
+            bound = NET_CONNECT_CLASSES.has(netBindings.origins.get(`${spawnScopeKey(scope)}|${name}`));
+        }
+    } else {
+        if (!NET_CONNECT_CLASSES.has(text(field(ctor, "property")))) return null;
+        bound = base?.type === "identifier"
+            ? spawnResolvesBinding(base, text(base), "modules", netBindings)
+            : NET_MODULES.has(inlineModuleSource(base));
+    }
     return bound ? `new ${codeText(ctor)}` : null;
 }
 
@@ -2538,16 +2552,35 @@ const BUILTIN_FUNCTIONS = new Set([
     "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI", "escape", "unescape", "atob", "btoa",
     "fetch", "structuredClone", "alert", "Buffer"
 ]);
-const BUILTIN_OBJECTS = new Set([...BUILTIN_FUNCTIONS, "Math", "JSON", "Reflect", "Atomics", "Intl", "console", "process", "globalThis", "global", "window", "self"]);
+// Namespaces whose plain members are functions: Math.max, JSON.parse, Object.keys.
+const BUILTIN_NAMESPACES = new Set(["Math", "JSON", "Reflect", "Atomics", "Intl", "console", "Object", "Array", "String", "Number", "Promise", "Date", "Symbol", "Buffer"]);
+const GLOBAL_OBJECTS = new Set(["globalThis", "global", "window", "self"]);
+const NOT_METHODS = new Set(["prototype", "length", "name", "caller", "arguments"]);
 function isBuiltinFunction(node) {
     if (!node) return false;
     if (node.type === "identifier") return BUILTIN_FUNCTIONS.has(text(node)) && !isNameShadowed(node, text(node));
-    if (node.type !== "member_expression" && node.type !== "subscript_expression") return false;
-    let base = unwrapExpression(field(node, "object"));
-    while (base && (base.type === "member_expression" || base.type === "subscript_expression")) base = unwrapExpression(field(base, "object"));
-    if (!base) return false;
-    if (["array", "string", "template_string", "regex", "number"].includes(base.type)) return true;
-    return base.type === "identifier" && BUILTIN_OBJECTS.has(text(base)) && !isNameShadowed(base, text(base));
+    const chain = [];
+    let base = node;
+    while (base && (base.type === "member_expression" || base.type === "subscript_expression")) {
+        const name = base.type === "member_expression" ? text(field(base, "property")) : constantString(field(base, "index"));
+        if (name === null || name === undefined) return false;
+        chain.unshift(name);
+        base = unwrapExpression(field(base, "object"));
+    }
+    if (!base || !chain.length) return false;
+    const [first, second] = chain;
+    // [].map, "".at, /x/.test
+    if (["array", "string", "template_string", "regex"].includes(base.type)) return chain.length === 1 && !NOT_METHODS.has(first);
+    if (base.type !== "identifier" || isNameShadowed(base, text(base))) return false;
+    const root = text(base);
+    // globalThis.eval, window.Function
+    if (GLOBAL_OBJECTS.has(root)) return chain.length === 1 && BUILTIN_FUNCTIONS.has(first);
+    // Function.prototype is a function; String.prototype.at is, String.prototype is not.
+    if (BUILTIN_FUNCTIONS.has(root) && first === "prototype") {
+        return chain.length === 1 ? root === "Function" : chain.length === 2 && !NOT_METHODS.has(second);
+    }
+    // Math.max, JSON.parse; not Math.PI or Number.MAX_SAFE_INTEGER
+    return BUILTIN_NAMESPACES.has(root) && chain.length === 1 && !NOT_METHODS.has(first) && !/^[A-Z0-9_]+$/.test(first);
 }
 
 function isGlobalHost(node) {
@@ -2786,7 +2819,9 @@ function visitCall(node, { facts, routes, imports, calls, signal, spawnBindings,
             signal("disk_write", name, node);
         } else if (FS_READ.has(fsMethod)) {
             facts.operations.diskRead = true;
-            const file = FS_CONTENT_READ.has(fsMethod) && credentialFileIn(callArgs[0]);
+            const flags = (fsMethod === "open" || fsMethod === "openSync") ? constantString(callArgs[1]) : null;
+            const writeOnly = typeof flags === "string" && /^[wa]/.test(flags) && !flags.includes("+");
+            const file = FS_CONTENT_READ.has(fsMethod) && !writeOnly && credentialFileIn(callArgs[0]);
             if (file) {
                 facts.operations.credentialRead = true;
                 signal("credential_read", `${name}(${file})`, node);

@@ -117,3 +117,16 @@ test('0.5.31 Python: a conditional def or __builtins__ does not hide the builtin
     ['q5.py', 'try:\n    from safe import eval\nexcept ImportError:\n    pass\neval(input())', 'critical', ['eval']]
   ]);
 });
+
+test('0.5.31 not flagged: write-only open, an HTTPS agent, String.prototype.constructor, Math.PI.constructor', () => {
+  expect([
+    ['wo.js', 'const fs = require("fs"), os = require("os");\nconst fd = fs.openSync(os.homedir() + "/.npmrc", "w");\nfs.writeSync(fd, "registry=x");\nfetch("https://registry.invalid");', 'medium', []],
+    ['agent.js', 'const https = require("https"), fs = require("fs"), os = require("os");\nconst agent = new https.Agent({ keepAlive: true });\nconst t = fs.readFileSync(os.homedir() + "/.npmrc", "utf8");', 'high', ['credential_read']],
+    ['agent2.js', 'const { Agent } = require("https");\nconst a = new Agent({ keepAlive: true });', 'low', []],
+    ['sp.js', 'const s = String.prototype.constructor(42);', 'low', []],
+    ['pi.js', 'const n = Math.PI.constructor("3");', 'low', []]
+  ]);
+  for (const [target, code] of [['ok1.js', 'String.prototype.at.constructor("x")();'], ['ok2.js', 'globalThis.eval.constructor("x")();'], ['ok3.js', '"".at.constructor("x")();']]) {
+    assert.equal(run(code, target).world.risk, 'critical', target);
+  }
+});
