@@ -2379,7 +2379,8 @@ function netConstructorName(constructor, netBindings) {
     while (base?.type === "member_expression") base = unwrapTypeOnly(field(base, "object"));
     let bound;
     if (base === ctor) {
-        if (ctor.type !== "identifier") return null;
+        // new (require("ws"))(url)
+        if (ctor.type !== "identifier") return NET_MODULES.has(inlineModuleSource(ctor)) ? `new ${codeText(ctor)}` : null;
         const name = text(ctor);
         // new WebSocket(url) with WebSocket = require("ws"): the module is the class.
         if (spawnResolvesBinding(ctor, name, "modules", netBindings)) bound = true;
@@ -2575,12 +2576,15 @@ function isBuiltinFunction(node) {
     const root = text(base);
     // globalThis.eval, window.Function
     if (GLOBAL_OBJECTS.has(root)) return chain.length === 1 && BUILTIN_FUNCTIONS.has(first);
-    // Function.prototype is a function; String.prototype.at is, String.prototype is not.
-    if (BUILTIN_FUNCTIONS.has(root) && first === "prototype") {
-        return chain.length === 1 ? root === "Function" : chain.length === 2 && !NOT_METHODS.has(second);
-    }
-    // Math.max, JSON.parse; not Math.PI or Number.MAX_SAFE_INTEGER
-    return BUILTIN_NAMESPACES.has(root) && chain.length === 1 && !NOT_METHODS.has(first) && !/^[A-Z0-9_]+$/.test(first);
+    if (!BUILTIN_FUNCTIONS.has(root) && !BUILTIN_NAMESPACES.has(root)) return false;
+    // Function.prototype is a function; String.prototype is not.
+    if (chain.length === 1 && first === "prototype") return root === "Function";
+    // Math.max, Intl.DateTimeFormat.supportedLocalesOf, String.prototype.at;
+    // not Math.PI, Number.MAX_SAFE_INTEGER, Symbol.iterator or String.prototype.length.
+    const last = chain[chain.length - 1];
+    if (NOT_METHODS.has(last) || /^[A-Z0-9_]+$/.test(last)) return false;
+    if (root === "Symbol" && chain.length === 1 && first !== "for" && first !== "keyFor") return false;
+    return chain.slice(0, -1).every(name => name === "prototype" || /^[A-Z]/.test(name));
 }
 
 function isGlobalHost(node) {

