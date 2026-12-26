@@ -120,7 +120,7 @@ const ENV_CALLS = new Set([
     "dotenvy::var", "dotenvy::var_os", "dotenv::var", "dotenv::var_os"
 ]);
 const ENV_ALL_CALLS = new Set(["std::env::vars", "std::env::vars_os"]);
-const ENV_NARROWING = new Set(["filter", "filter_map", "find", "find_map", "any", "all", "position", "take_while", "skip_while", "take", "nth", "next", "last", "count", "for_each", "map_while"]);
+const ENV_NARROWING = new Set(["filter", "filter_map", "find", "find_map", "any", "all", "position", "take_while", "skip_while", "nth", "next", "last", "count"]);
 const DOTENV_FILE_CALLS = new Set(["dotenvy", "dotenv"].flatMap(crate => [
     "dotenv", "dotenv_override", "from_path", "from_path_override", "from_filename", "from_filename_override",
     "from_path_iter", "from_filename_iter", "dotenv_iter"
@@ -198,6 +198,11 @@ function segmentsOf(node) {
         }
         case "generic_type":
             return segmentsOf(field(node, "type"));
+        // `<std::process::Command>::new` is `std::process::Command::new`; `<T as Trait>::f` is T's.
+        case "bracketed_type":
+            return segmentsOf(named(node)[0]);
+        case "qualified_type":
+            return segmentsOf(field(node, "type") || named(node)[0]);
         case "generic_function":
             return segmentsOf(field(node, "function"));
         default:
@@ -219,6 +224,13 @@ function itemScopes(node) {
     return scopes;
 }
 const scopeKey = node => `${node.startIndex}:${node.endIndex}`;
+
+function cfgGated(node) {
+    for (let prev = node.previousNamedSibling; prev && prev.type === "attribute_item"; prev = prev.previousNamedSibling) {
+        if (/^#\[\s*cfg(_attr)?\s*\(/.test(prev.text)) return true;
+    }
+    return false;
+}
 
 function createResolver() {
     const aliases = new Map();
@@ -389,8 +401,9 @@ function extractFrom(ast, options) {
     const signals = [];
     const signal = (name, evidence, node) => signals.push({ signal: name, evidence, line: line(node) });
 
-    // A `mod reqwest` in the file shadows the crate of that name.
-    const localModules = new Set();
+    // A `mod reqwest` shadows the crate of that name only for paths in the module (or block)
+    // that declares it; a `#[cfg(...)]` module may not exist, so it shadows nothing.
+    const localModules = new Map();
     // `use` applies to its whole module wherever it is written, so collect all first,
     // after `extern crate x as y` so `use y::…` resolves to x.
     const uses = [];
@@ -401,8 +414,11 @@ function extractFrom(ast, options) {
             resolver.addExternCrate(node);
         } else if (node.type === "mod_item") {
             const name = text(field(node, "name"));
-            localModules.add(name);
             resolver.addModule(node, name);
+            if (!cfgGated(node)) {
+                if (!localModules.has(name)) localModules.set(name, new Set());
+                localModules.get(name).add(scopeKey(itemScopes(node)[0]));
+            }
         }
     });
     for (const node of uses) {
@@ -434,15 +450,20 @@ function extractFrom(ast, options) {
         signal("native_code", evidence, node);
     };
 
-    // std::env::vars().collect() / .map(...).collect() keeps every variable; a filter, a find
-    // or a `for` loop over it (which may pick a few) is not counted as the whole environment.
+    // std::env::vars().collect() / .map(...).collect() / .for_each(...) keeps every variable; a
+    // filter, a find, a small take(n) or a `for` loop over it (which may pick a few) is not
+    // counted as the whole environment.
     const narrowsEnv = (node) => {
         let current = node;
         for (let i = 0; i < 32; i++) {
             const parent = current.parent;
             const grand = parent?.parent;
             if (!parent || parent.type !== "field_expression" || !grand || grand.type !== "call_expression") break;
-            if (ENV_NARROWING.has(text(field(parent, "field")))) return true;
+            const method = text(field(parent, "field"));
+            if (method === "take") {
+                const n = named(field(grand, "arguments"))[0];
+                if (n?.type === "integer_literal" && Number(n.text.replace(/_|[iu](8|16|32|64|128|size)$/g, "")) <= 16) return true;
+            } else if (ENV_NARROWING.has(method)) return true;
             current = grand;
         }
         let outer = current.parent;
@@ -499,7 +520,8 @@ function extractFrom(ast, options) {
     const visitCall = (q, call, args) => {
         if (!q) return;
         const root0 = q.split("::")[0];
-        if (localModules.has(root0)) return;
+        const shadowing = localModules.get(root0);
+        if (shadowing && itemScopes(call).some(scope => shadowing.has(scopeKey(scope)))) return;
         if (SPAWN_CALLS.has(q)) {
             ops.processSpawn = true;
             calls.process.add(q);

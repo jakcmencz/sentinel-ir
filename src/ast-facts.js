@@ -477,7 +477,9 @@ function rootObjectOf(objectText) {
 // This is a conservative AST-based scope check, not a complete JS resolver.
 const FUNCTION_SCOPE_TYPES = new Set([
     "function_declaration", "function_expression", "arrow_function",
-    "generator_function_declaration", "generator_function", "method_definition"
+    "generator_function_declaration", "generator_function", "method_definition",
+    // A class static block is its own var scope too.
+    "class_static_block"
 ]);
 
 const LEXICAL_SCOPE_TYPES = new Set([
