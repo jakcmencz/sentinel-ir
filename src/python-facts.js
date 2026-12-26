@@ -54,6 +54,10 @@ const PROCESS_CALLS = new Set([
     "os.popen2", "os.popen3", "os.popen4", "popen2.popen2", "popen2.popen3", "popen2.popen4",
     "popen2.Popen3", "popen2.Popen4", "commands.getoutput", "commands.getstatusoutput", "commands.getstatus"
 ]);
+// os is posix on Unix and nt on Windows: posix.system("id") is os.system("id") (0.5.31).
+for (const q of [...PROCESS_CALLS]) {
+    if (q.startsWith("os.")) for (const host of ["posix", "nt"]) PROCESS_CALLS.add(`${host}.${q.slice(3)}`);
+}
 
 // Modules whose attributes run code, spawn processes or delete files: a name
 // looked up on them at run time (getattr(os, name)) can be any of those.
@@ -61,7 +65,13 @@ const SENSITIVE_MODULES = new Set([
     "builtins", "os", "posix", "nt", "subprocess", "importlib", "shutil", "pty",
     "pickle", "marshal", "runpy", "code", "codeop", "multiprocessing", "ctypes"
 ]);
-const DYNAMIC_CALLS = new Set(["builtins.eval", "builtins.exec", "builtins.compile"]);
+const DYNAMIC_CALLS = new Set([
+    "builtins.eval", "builtins.exec", "builtins.compile",
+    // Standard-library helpers that run code or a file they are given (0.5.31).
+    "runpy.run_path", "runpy.run_module", "timeit.timeit", "timeit.repeat", "timeit.Timer",
+    "pdb.run", "pdb.runeval", "cProfile.run", "cProfile.runctx", "profile.run", "profile.runctx",
+    "code.InteractiveInterpreter", "code.InteractiveConsole", "code.interact"
+]);
 
 // bdict[key] = value / del bdict[key] change the namespace; they do not pick a function to run.
 function isStoreTarget(node) {
@@ -152,12 +162,17 @@ const OPEN_CALLS = new Map([["builtins.open", 1], ["io.open", 1], ["codecs.open"
 const HTTP_MODULES = new Set(["requests", "httpx"]);
 const HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options", "request", "stream", "send", "urlopen"]);
 const HTTP_CLIENTS = new Set(["requests.Session", "requests.session", "httpx.Client", "httpx.AsyncClient", "aiohttp.ClientSession", "urllib3.PoolManager"]);
-const URL_OPENERS = new Set(["urllib.request.URLopener", "urllib.request.FancyURLopener"]);
+const URL_OPENERS = new Set(["urllib.request.URLopener", "urllib.request.FancyURLopener", "urllib.request.build_opener", "urllib.request.OpenerDirector"]);
 const URL_OPENER_METHODS = new Set(["open", "retrieve"]);
 const NETWORK_CALLS = new Set([
     "urllib.request.urlopen", "urllib.request.urlretrieve", "socket.socket", "socket.create_connection",
     "http.client.HTTPConnection", "http.client.HTTPSConnection", "ftplib.FTP", "ftplib.FTP_TLS",
     "smtplib.SMTP", "smtplib.SMTP_SSL", "telnetlib.Telnet", "aiohttp.request",
+    // More clients that send data out (0.5.31).
+    "urllib3.request", "asyncio.open_connection", "asyncio.open_unix_connection", "xmlrpc.client.ServerProxy",
+    "websocket.create_connection", "websockets.connect", "websockets.client.connect", "paramiko.SSHClient",
+    "poplib.POP3", "poplib.POP3_SSL", "imaplib.IMAP4", "imaplib.IMAP4_SSL", "smtplib.LMTP",
+    "smtplib.LMTP_SSL",
     // A DNS query sends the name it asks for (0.5.28).
     "socket.gethostbyname", "socket.gethostbyname_ex", "socket.getaddrinfo", "dns.resolver.resolve", "dns.resolver.query"
 ]);
@@ -405,7 +420,14 @@ function createResolver(root) {
                 }
                 for (const entry of entries) {
                     if (entry.kind === "import") out.add(canonical(entry.q));
-                    else if (entry.kind === "alias") for (const q of resolve(entry.value, depth + 1)) out.add(q);
+                    else if (entry.kind === "alias") {
+                        // exec = exec keeps the builtin under its own name.
+                        if (entry.value?.type === "identifier" && entry.value.text === node.text) {
+                            if (BUILTINS.has(node.text)) out.add(`builtins.${node.text}`);
+                            if (IMPLICIT_MODULES.has(node.text)) out.add(node.text);
+                        }
+                        for (const q of resolve(entry.value, depth + 1)) out.add(q);
+                    }
                 }
                 break;
             }

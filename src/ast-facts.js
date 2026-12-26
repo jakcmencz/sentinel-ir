@@ -47,7 +47,7 @@ const FS_DELETE = new Set([
 ]);
 const FS_READ = new Set([
     "readFile", "readFileSync", "readdir", "readdirSync", "existsSync", "stat", "statSync",
-    "createReadStream", "realpathSync", "access", "accessSync",
+    "createReadStream", "realpathSync", "access", "accessSync", "open", "openSync",
     // fs-extra
     "readJson", "readJsonSync", "readJSON", "readJSONSync", "pathExists", "pathExistsSync"
 ]);
@@ -90,7 +90,9 @@ const NET_MODULES = new Set([
     "request", "node-fetch", "undici", "cross-fetch", "isomorphic-fetch", "ky", "needle",
     // DNS queries, raw TCP/TLS/UDP sockets and e-mail also carry data out (0.5.28).
     "dns", "node:dns", "dns/promises", "node:dns/promises", "net", "node:net", "tls", "node:tls",
-    "dgram", "node:dgram", "nodemailer"
+    "dgram", "node:dgram", "nodemailer",
+    // WebSocket clients connect when constructed: new WebSocket(url) from "ws" (0.5.31).
+    "ws", "isomorphic-ws", "websocket", "socket.io-client", "faye-websocket"
 ]);
 // Request-making methods from the clients' docs; helpers such as axios.isAxiosError,
 // axios.CancelToken, got.mergeOptions or undici.setGlobalDispatcher are not requests.
@@ -164,7 +166,9 @@ const CREDENTIAL_FRAGMENTS = 40;
 
 // fs calls that return what the file holds; existsSync, stat or readdir do not.
 const FS_CONTENT_READ = new Set([
-    "readFile", "readFileSync", "createReadStream", "readJson", "readJsonSync", "readJSON", "readJSONSync"
+    "readFile", "readFileSync", "createReadStream", "readJson", "readJsonSync", "readJSON", "readJSONSync",
+    // fs.openSync(file) + fs.readSync(fd, buf) reads it as well (0.5.31).
+    "open", "openSync", "copyFile", "copyFileSync", "cp", "cpSync"
 ]);
 const PIECE_SEARCH_NODES = 200;
 
@@ -429,6 +433,14 @@ function walkRuntime(root, visit) {
 
 // A call target split into `object.property`, e.g. fs.writeFileSync or
 // crypto.createHmac. `object` is null for a bare identifier call like eval(x).
+// require(m), import(m), and the same loader reached through module.require(m),
+// require.main.require(m) or process.mainModule.require(m).
+const REQUIRE_HOSTS = new Set(["module", "require.main", "process.mainModule", "module.parent", "require.cache"]);
+function isImporter(object, property) {
+    if (!object) return property === "require" || property === "import";
+    return property === "require" && REQUIRE_HOSTS.has(object.replace(/\s+|\?/g, ""));
+}
+
 function callTarget(callNode) {
     const callee = unwrapTypeOnly(field(callNode, "function") || (named(callNode) || [])[0]);
     if (!callee) return { object: null, property: null, raw: "" };
@@ -1870,6 +1882,13 @@ function extractFromTree(ast) {
                     calls.network.add(request);
                     signal("outbound_http", request, node);
                 }
+                // new net.Socket(), new tls.TLSSocket(s), new WebSocket(url) from "ws"
+                const socket = netConstructorName(constructor, netBindings);
+                if (socket) {
+                    facts.operations.outboundHttp = true;
+                    calls.network.add(socket);
+                    signal("outbound_http", socket, node);
+                }
                 if (constructor && isFunctionConstructorRef(constructor)) {
                     facts.operations.dynamicEval = true;
                     calls.dynamic.add(`new ${codeText(constructor)}`);
@@ -2170,8 +2189,7 @@ function spawnBindingsOf(root, spec = SPAWN_BINDING_SPEC) {
             if (value?.type === "call_expression") {
                 const { object, property } = callTarget(value);
 
-                if (!object &&
-                    (property === "require" || property === "import")) {
+                if (isImporter(object, property)) {
                     bindNames(
                         field(node, "name"),
                         stringLiteral(args(value)[0]),
@@ -2352,6 +2370,18 @@ function fsMethodOf(callee, { object, property }, host, fsBindings) {
 }
 
 // The network function a call reaches through a bound HTTP module, or null.
+function netConstructorName(constructor, netBindings) {
+    const ctor = unwrapTypeOnly(constructor);
+    if (!ctor) return null;
+    let base = ctor;
+    while (base?.type === "member_expression") base = unwrapTypeOnly(field(base, "object"));
+    const bound = base?.type === "identifier"
+        ? spawnResolvesBinding(base, text(base), "modules", netBindings) ||
+            (base === ctor && spawnResolvesBinding(base, text(base), "functions", netBindings))
+        : NET_MODULES.has(inlineModuleSource(base));
+    return bound ? `new ${codeText(ctor)}` : null;
+}
+
 function netMethodOf(callee, { object, property }, netBindings) {
     if (object) {
         const receiver = unwrapTypeOnly(field(callee, "object"));
@@ -2496,7 +2526,28 @@ function isFunctionConstructorRef(node, depth = 0) {
     if (object?.type === "call_expression" && text(field(object, "function")).replace(/\s+/g, "") === "Object.getPrototypeOf") {
         object = unwrapExpression(args(object)[0]);
     }
-    return FUNCTION_LITERALS.has(object?.type);
+    return FUNCTION_LITERALS.has(object?.type) || isBuiltinFunction(object);
+}
+
+// Function.constructor, Math.max.constructor, [].map.constructor, "".at.constructor and
+// Function.prototype.constructor are all Function. A class or an object is not listed.
+const BUILTIN_FUNCTIONS = new Set([
+    "Function", "Object", "Array", "String", "Number", "Boolean", "Symbol", "BigInt", "RegExp", "Date",
+    "Promise", "Error", "Map", "Set", "WeakMap", "WeakSet", "Proxy", "eval", "require", "setTimeout",
+    "setInterval", "setImmediate", "queueMicrotask", "parseInt", "parseFloat", "isNaN", "isFinite",
+    "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI", "escape", "unescape", "atob", "btoa",
+    "fetch", "structuredClone", "alert", "Buffer"
+]);
+const BUILTIN_OBJECTS = new Set([...BUILTIN_FUNCTIONS, "Math", "JSON", "Reflect", "Atomics", "Intl", "console", "process", "globalThis", "global", "window", "self"]);
+function isBuiltinFunction(node) {
+    if (!node) return false;
+    if (node.type === "identifier") return BUILTIN_FUNCTIONS.has(text(node)) && !isNameShadowed(node, text(node));
+    if (node.type !== "member_expression" && node.type !== "subscript_expression") return false;
+    let base = unwrapExpression(field(node, "object"));
+    while (base && (base.type === "member_expression" || base.type === "subscript_expression")) base = unwrapExpression(field(base, "object"));
+    if (!base) return false;
+    if (["array", "string", "template_string", "regex", "number"].includes(base.type)) return true;
+    return base.type === "identifier" && BUILTIN_OBJECTS.has(text(base)) && !isNameShadowed(base, text(base));
 }
 
 function isGlobalHost(node) {
@@ -2570,7 +2621,7 @@ function visitCall(node, { facts, routes, imports, calls, signal, spawnBindings,
     const host = rootObjectOf(object);
 
     // require("child_process") / import("fs") / require("fs") -> imports
-    const importer = !object && (property === "require" || property === "import");
+    const importer = isImporter(object, property);
     if (importer) {
         const source = constantString(callArgs[0]);
         if (source) {
@@ -3488,7 +3539,7 @@ function nativeBindingsOf(root) {
                 bind(field(node, "name"), "process");
             } else if (value?.type === "call_expression") {
                 const { object, property } = callTarget(value);
-                if (!object && (property === "require" || property === "import")) {
+                if (isImporter(object, property)) {
                     bind(field(node, "name"), stringLiteral(args(value)[0]));
                 }
             }
