@@ -55,7 +55,7 @@ test('0.5.29 Python names every credential file read, as JavaScript does', () =>
   assert.deepEqual(signals(ir).filter(s => s.startsWith('credential_read')), [
     'credential_read:open(.npmrc)@2', 'credential_read:open(id_rsa)@3', 'credential_read:netrc.netrc(.netrc)@4'
   ]);
-  assert.equal(ir.world.risk, 'medium');
+  assert.equal(ir.world.risk, 'high');
 });
 
 test('0.5.29 outboundNetwork says the same as outboundHttp in every language', () => {

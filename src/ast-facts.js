@@ -3677,6 +3677,10 @@ function dangerousOf(operations) {
     if (operations.browserExfiltration) dangerous.push("browser_exfiltration");
     if (operations.credentialExfiltration) dangerous.push("credential_exfiltration");
     if (operations.dnsExfiltration) dangerous.push("dns_exfiltration");
+    // Read without a recognised way out: still named, the channel may be one we do not know (0.5.31).
+    if (operations.envDump && !operations.envExfiltration) dangerous.push("env_dump");
+    if (operations.credentialRead && !operations.credentialExfiltration) dangerous.push("credential_read");
+    if (operations.browserStorageDump && !operations.browserExfiltration) dangerous.push("browser_storage_dump");
     return dangerous;
 }
 
@@ -3686,7 +3690,8 @@ function dangerousOf(operations) {
  *             native code (FFI, native addons, raw memory), or the whole
  *             environment and an outbound request in one file
  *   high      destructive filesystem operations, modules or names chosen at
- *             run time (require(name), import(url), global["pro" + "cess"])
+ *             run time (require(name), import(url), global["pro" + "cess"]),
+ *             the whole environment, a credential file or all page storage read
  *   medium    other filesystem writes, network I/O, crypto / secret handling,
  *             names that read as instructions to an AI agent
  *   low       pure computation or read-only
@@ -3697,11 +3702,11 @@ function riskOf(facts) {
     if (operations.dynamicEval || operations.processSpawn || operations.childProcess ||
         operations.unsafeDeserialization || operations.nativeCode || operations.envExfiltration ||
         operations.browserExfiltration || operations.credentialExfiltration || operations.dnsExfiltration) return "critical";
-    if (operations.diskDelete || operations.dynamicImport || operations.dynamicReference) return "high";
+    if (operations.diskDelete || operations.dynamicImport || operations.dynamicReference ||
+        operations.envDump || operations.credentialRead || operations.browserStorageDump) return "high";
     if (operations.diskWrite) return "medium";
     if (operations.outboundHttp || operations.inboundHttp) return "medium";
-    if (operations.cryptoUse || operations.secretComparison || operations.suspiciousText ||
-        operations.credentialRead) return "medium";
+    if (operations.cryptoUse || operations.secretComparison || operations.suspiciousText) return "medium";
     return "low";
 }
 

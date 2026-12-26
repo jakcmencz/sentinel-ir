@@ -261,9 +261,24 @@ function moduleName(node) {
     return node.type === "relative_import" ? node.text : text(node);
 }
 
+const CONDITIONAL_TYPES = new Set([
+    "if_statement", "elif_clause", "else_clause", "try_statement", "except_clause", "finally_clause",
+    "while_statement", "for_statement", "with_statement", "match_statement", "case_clause"
+]);
+function conditionalIn(node, scope) {
+    for (let p = node.parent; p && !(scope && sameNode(p, scope)); p = p.parent) {
+        if (CONDITIONAL_TYPES.has(p.type)) return true;
+        if (SCOPE_TYPES.has(p.type)) return false;
+    }
+    return false;
+}
+
 function collectBindings(root) {
     const scopes = new Map();
+    let current = null;
     const add = (scope, name, entry) => {
+        // `if False: def eval(...)` or a try/except import may not run: the builtin is still possible.
+        if (current && conditionalIn(current, scope)) entry.conditional = true;
         const key = scope ? scope.id : 0;
         if (!scopes.has(key)) scopes.set(key, new Map());
         const names = scopes.get(key);
@@ -285,6 +300,7 @@ function collectBindings(root) {
     const stars = [];
 
     walk(root, node => {
+        current = node;
         switch (node.type) {
             case "import_statement":
                 for (const name of named(node)) {
@@ -411,12 +427,13 @@ function createResolver(root) {
         switch (node.type) {
             case "identifier": {
                 const entries = lookup(node.text, node);
-                if (!entries) {
+                if (!entries || entries.some(e => e.conditional)) {
+                    if (node.text === "__builtins__") out.add("builtins");
                     if (BUILTINS.has(node.text)) out.add(`builtins.${node.text}`);
                     if (IMPLICIT_MODULES.has(node.text)) out.add(node.text);
                     // from m import * may have bound it to m.<name>.
                     for (const module of stars) out.add(canonical(`${module}.${node.text}`));
-                    break;
+                    if (!entries) break;
                 }
                 for (const entry of entries) {
                     if (entry.kind === "import") out.add(canonical(entry.q));
@@ -475,6 +492,8 @@ function createResolver(root) {
                         if (q.endsWith(".__dict__")) out.add(canonical(`${q.slice(0, -".__dict__".length)}.${name}`));
                         else if (literal && NATIVE_SUBSCRIPT.test(q)) out.add(`${q}.${name}`);
                         else if (literal && q === "sys.modules") out.add(canonical(name));
+                        // __builtins__ is the builtins module or its dict: __builtins__["exec"] is exec.
+                        else if (q === "builtins" && value?.type === "identifier" && value.text === "__builtins__") out.add(`builtins.${name}`);
                     }
                 }
                 break;
