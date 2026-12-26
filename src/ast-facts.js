@@ -2347,7 +2347,7 @@ function inlineModuleSource(node) {
     }
     if (base?.type !== "call_expression") return null;
     const { object, property } = callTarget(base);
-    if (object || (property !== "require" && property !== "import")) return null;
+    if (!isImporter(object, property)) return null;
     return stringLiteral(args(base)[0]);
 }
 
