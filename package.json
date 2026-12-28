@@ -13,6 +13,7 @@
     "src/tree-parser.js",
     "src/ir-text.js",
     "examples/basic.js",
+    "examples/batch.js",
     "wasm/tree-sitter-javascript.wasm",
     "wasm/tree-sitter-typescript.wasm",
     "wasm/tree-sitter-tsx.wasm",

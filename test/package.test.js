@@ -28,6 +28,10 @@ test("the packed tarball loads and analyzes every language", { timeout: 120000 }
         const npm = process.platform === "win32" ? "npm.cmd" : "npm";
         const [{ filename }] = JSON.parse(execFileSync(npm, ["pack", "--json", "--pack-destination", dir], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], shell: process.platform === "win32" }));
         execFileSync("tar", ["-xzf", path.join(dir, filename), "-C", dir]);
+        const batch = path.join(dir, "package", "examples", "batch.js");
+        fs.writeFileSync(path.join(dir, "sample.js"), "export const n = 1");
+        const row = execFileSync(process.execPath, [batch, "sample.js"], { cwd: dir, encoding: "utf8" });
+        assert.equal(JSON.parse(row).analysisStatus, "complete");
         const script = `
             const S = require(${JSON.stringify(path.join(dir, "package"))});
             (async () => {
