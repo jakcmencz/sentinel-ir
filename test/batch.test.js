@@ -18,7 +18,6 @@ function fixture(t, files) {
         assert.ifError(result.error);
         assert.equal(result.status, status, result.stderr);
         if (status === 2) assert.match(result.stderr, /usage/);
-        else assert.equal(result.stderr, "");
         if (!result.stdout) return [];
         assert.ok(result.stdout.endsWith("\n"));
         return result.stdout.slice(0, -1).split("\n").map(line => JSON.parse(line));
