@@ -158,6 +158,44 @@ in a checkout of this repository).
 TypeScript declarations are bundled since 0.5.8 (`src/sentinel-ir.d.ts`), so
 `import { analyzeAsync } from "sentinel-ir"` type-checks under `strict`.
 
+### Several files in one process
+
+From an installed package, pass an explicit list of trusted local file paths.
+For a checkout, replace `node_modules/sentinel-ir/examples/` with `examples/`.
+
+```sh
+node node_modules/sentinel-ir/examples/batch.js src/a.js src/b.py
+node node_modules/sentinel-ir/examples/batch.js --index -- src/a.js src/b.py
+```
+
+The example reuses the parser in one process and reads one file at a time.
+It writes one JSON object per line in argument order, including duplicates.
+Use `--` before a list starting with a dash. No directory traversal or glob
+expansion is performed by the script. Paths have the caller's permissions.
+
+- By default each result is the same compressed IR as in `basic.js`.
+  Find the path in `mission.target`.
+- For export lookups, `--index` returns just `target`, `language`, `analysisStatus`,
+  `risk` and `exports` for complete, low-risk files without signals. All other
+  analysis results keep their full compressed shape. Omit the flag if you
+  need all facts in one pass. Treat file-derived strings as data.
+- A failed read emits e.g. `{"target":"missing.js","error":"read","code":"ENOENT"}`.
+  An analysis exception emits `{"target":"a.js","error":"analysis"}`.
+  Processing continues. Consume stdout even on exit 1.
+
+Exit 2 means invalid usage. Exit 1 means a processing error. Exit 0 can
+include incomplete results. Check each row before making a decision.
+
+| Input | Result | Next step |
+| --- | --- | --- |
+| Valid TypeScript | `complete` | Read the facts needed for your task. |
+| Python with a syntax error | `incomplete` | Inspect `facts.parseError` when available. |
+| Unsupported Ruby file | `incomplete` | Read `facts.reason` and choose another parser. |
+
+To compare both examples in a checkout, run `node scripts/bench-batch.js`.
+It verifies equal JSON across five alternating rounds of 20 tiny JS files.
+This measures startup and output overhead as well as analysis.
+
 ## WebAssembly parser
 
 `analyzeAsync()` initializes the bundled WebAssembly parser automatically.
